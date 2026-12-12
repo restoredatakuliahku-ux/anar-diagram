@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FlowForge",
+  "version": "1.0.0",
+  "identifier": "app.flowforge.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "FlowForge",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 760,
+        "minHeight": 540,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["msi", "nsis", "dmg", "appimage", "deb"],
+    "category": "Productivity",
+    "shortDescription": "Offline-first desktop diagramming application",
+    "longDescription": "FlowForge is a lightweight, fast, offline-first desktop diagramming app for Flowcharts, UML, ERD, Network Topologies, and Architecture diagrams.",
+    "createUpdaterArtifacts": true,
+    "fileAssociations": [
+      {
+        "ext": ["ffd"],
+        "name": "FlowForge Diagram",
+        "description": "FlowForge Diagram Document",
+        "role": "Editor"
+      }
+    ]
+  }
+}

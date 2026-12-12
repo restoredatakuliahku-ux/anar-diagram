@@ -1,0 +1,84 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-app: #f7f8fa;
+  --bg-panel: #ffffff;
+  --bg-canvas: #eef0f4;
+  --page: #ffffff;
+  --border: #e3e6ec;
+  --text: #1b1f27;
+  --text-muted: #6b7280;
+  --primary: #4f46e5;
+  --primary-soft: #eef0ff;
+  --accent: #0ea5e9;
+  --success: #16a34a;
+  --warning: #f59e0b;
+  --danger: #dc2626;
+  --guide: #f0447c;
+
+  /* Diagram default palette */
+  --diagram-indigo: #4f46e5;
+  --diagram-sky: #0ea5e9;
+  --diagram-emerald: #10b981;
+  --diagram-amber: #f59e0b;
+  --diagram-rose: #f43f5e;
+  --diagram-slate: #64748b;
+  --diagram-violet: #8b5cf6;
+  --diagram-teal: #14b8a6;
+
+  --motion-fast: 120ms;
+  --motion-normal: 180ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dark {
+  --bg-app: #14161a;
+  --bg-panel: #1c1f24;
+  --bg-canvas: #101216;
+  --page: #1a1d22;
+  --border: #2b2f36;
+  --text: #e8eaee;
+  --text-muted: #9aa1ae;
+  --primary: #7c83ff;
+  --primary-soft: #272a4a;
+  --accent: #38bdf8;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --guide: #ff6b9d;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-normal: 0ms;
+  }
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font-family: Inter, 'Segoe UI', 'SF Pro Text', system-ui, sans-serif;
+  font-size: 13px;
+}
+
+@media print {
+  header,
+  aside,
+  footer,
+  [role='dialog'],
+  [role='status'],
+  .no-print {
+    display: none !important;
+  }
+  main {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "app": {
+    "name": "FlowForge",
+    "phaseBadge": "v1.0.0"
+  },
+  "toolbar": {
+    "select": "Select (V)",
+    "pan": "Pan (H)",
+    "connector": "Connector (C)",
+    "text": "Text Box (T)",
+    "save": "Save .ffd (Ctrl+S)",
+    "open": "Open .ffd (Ctrl+O)",
+    "export": "Export (Ctrl+E)",
+    "importAsset": "Import SVG/Image",
+    "history": "Version History",
+    "welcome": "Templates & Home",
+    "commandPalette": "Command Palette (Ctrl+K)",
+    "findReplace": "Find & Replace (Ctrl+F)",
+    "runBenchmark": "Benchmark 2,000",
+    "undo": "Undo",
+    "redo": "Redo",
+    "group": "Group",
+    "ungroup": "Ungroup",
+    "duplicate": "Duplicate",
+    "lock": "Lock",
+    "unlock": "Unlock",
+    "delete": "Delete",
+    "fitPage": "Fit Page",
+    "fitSelection": "Fit Selection",
+    "zoom100": "100%",
+    "themeLight": "Light",
+    "themeDark": "Dark"
+  },
+  "library": {
+    "tabLibrary": "Library",
+    "tabLayers": "Layers",
+    "tabPages": "Pages",
+    "searchPlaceholder": "Search shapes...",
+    "favorites": "Favorites",
+    "general": "General",
+    "flowchart": "Flowchart",
+    "uml": "UML",
+    "erd": "ERD",
+    "network": "Network",
+    "bpmn": "BPMN 2.0",
+    "c4Cloud": "C4 & Cloud",
+    "wireframe": "UI Wireframe",
+    "containers": "Containers"
+  },
+  "panels": {
+    "inspector": "Inspector",
+    "telemetry": "Engine Telemetry"
+  },
+  "inspector": {
+    "noSelection": "Select a shape or connector on canvas, or drag from a blue port to connect.",
+    "multiSelection": "{{count}} objects selected",
+    "pageSettings": "Page Properties",
+    "diagramTheme": "Diagram Theme",
+    "rotation": "Rotation",
+    "cornerRadius": "Corner Radius",
+    "aspectLock": "Aspect Lock",
+    "copyStyle": "Copy Style",
+    "pasteStyle": "Paste Style"
+  },
+  "connector": {
+    "routing": "Routing Type",
+    "arrowStart": "Start Marker",
+    "arrowEnd": "End Marker",
+    "lineStyle": "Line Style",
+    "jumpStyle": "Line Jump",
+    "strokeColor": "Stroke Color",
+    "strokeWidth": "Stroke Width",
+    "label": "Connector Label",
+    "labelPosition": "Label Position",
+    "resetWaypoints": "Reset Waypoints",
+    "danglingWarning": "Connector has a disconnected endpoint."
+  },
+  "metrics": {
+    "frameTime": "Content Render",
+    "workerRoute": "Worker Route",
+    "visibleNodes": "Visible Nodes",
+    "totalShapes": "Total Shapes",
+    "historyDepth": "Undo History"
+  },
+  "status": {
+    "zoom": "Zoom",
+    "grid": "Grid",
+    "gridDot": "Dot",
+    "gridLine": "Line",
+    "snap": "Snap",
+    "guides": "Smart Guides",
+    "selectedCount": "{{count}} selected",
+    "hintPanZoom": "Hover shape → drag port / click blue arrow · Tab = quick-create · C = connector"
+  }
+}

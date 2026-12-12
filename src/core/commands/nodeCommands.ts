@@ -1,0 +1,630 @@
+import type { Draft, Patch } from 'immer';
+import type { DocumentCommand, FastCommandResult } from '@/core/commands/command';
+import type {
+  DiagramNode,
+  FlowForgeDocument,
+  GroupNode,
+  NodeStyle,
+  Page,
+  ShapeNode,
+} from '@/core/model/types';
+import { clamp, getShapeAABB, MIN_SHAPE_SIZE } from '@/engine/geometry/geometry';
+
+export type AlignMode = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
+export type DistributeAxis = 'horizontal' | 'vertical';
+export type SameSizeMode = 'width' | 'height' | 'both';
+export type ArrangeDirection = 'front' | 'back' | 'forward' | 'backward';
+
+function getActivePageIndex(doc: FlowForgeDocument): number {
+  const idx = doc.pages.findIndex((p) => p.id === doc.activePageId);
+  return idx >= 0 ? idx : 0;
+}
+
+function getDraftActivePage(draft: Draft<FlowForgeDocument>): Draft<Page> | undefined {
+  return draft.pages.find((p) => p.id === draft.activePageId) ?? draft.pages[0];
+}
+
+interface NodeLocation {
+  pageIndex: number;
+  layerIndex: number;
+  nodeIndex: number;
+}
+
+/**
+ * Scans the plain unproxied document to locate targeted shapes in O(N) plain JS,
+ * preventing Immer from allocating proxies for thousands of untouched nodes.
+ */
+function locateEditableShapes(
+  doc: FlowForgeDocument,
+  targetIds: Set<string>,
+  includeLocked = false
+): NodeLocation[] {
+  const pageIndex = getActivePageIndex(doc);
+  const page = doc.pages[pageIndex];
+  if (!page) return [];
+
+  const expanded = new Set<string>(targetIds);
+  for (let li = 0; li < page.layers.length; li++) {
+    const nodes = page.layers[li].nodes;
+    for (let ni = 0; ni < nodes.length; ni++) {
+      const node = nodes[ni];
+      if (node.kind === 'group' && expanded.has(node.id)) {
+        for (const cid of node.childIds) expanded.add(cid);
+      }
+    }
+  }
+
+  const locations: NodeLocation[] = [];
+  for (let li = 0; li < page.layers.length; li++) {
+    const layer = page.layers[li];
+    if (layer.locked && !includeLocked) continue;
+    const nodes = layer.nodes;
+    for (let ni = 0; ni < nodes.length; ni++) {
+      const node = nodes[ni];
+      if (node.kind === 'shape' && expanded.has(node.id)) {
+        if (!includeLocked && node.locked) continue;
+        locations.push({ pageIndex, layerIndex: li, nodeIndex: ni });
+      }
+    }
+  }
+  return locations;
+}
+
+function collectEditableShapes(
+  draft: Draft<FlowForgeDocument>,
+  baseDoc: FlowForgeDocument,
+  targetIds: Set<string>,
+  includeLocked = false
+): Draft<ShapeNode>[] {
+  const locations = locateEditableShapes(baseDoc, targetIds, includeLocked);
+  const shapes: Draft<ShapeNode>[] = [];
+  for (let i = 0; i < locations.length; i++) {
+    const loc = locations[i];
+    const node = draft.pages[loc.pageIndex].layers[loc.layerIndex].nodes[loc.nodeIndex];
+    if (node && node.kind === 'shape') {
+      shapes.push(node);
+    }
+  }
+  return shapes;
+}
+
+export function createMoveNodesCommand(
+  nodeIds: string[],
+  dx: number,
+  dy: number,
+  coalesceKey?: string
+): DocumentCommand {
+  const idSet = new Set(nodeIds);
+  return {
+    type: 'nodes.move',
+    label: 'Move nodes',
+    coalesceKey,
+    apply(draft, baseDoc) {
+      if (dx === 0 && dy === 0) return;
+      const shapes = collectEditableShapes(draft, baseDoc, idSet);
+      for (let i = 0; i < shapes.length; i++) {
+        shapes[i].x += dx;
+        shapes[i].y += dy;
+      }
+    },
+    executeFast(baseDoc, nowIso): FastCommandResult | null {
+      if (dx === 0 && dy === 0) return null;
+      const locations = locateEditableShapes(baseDoc, idSet);
+      if (locations.length === 0) return null;
+
+      const patches: Patch[] = [];
+      const inversePatches: Patch[] = [];
+
+      const pageIndex = locations[0].pageIndex;
+      const pages = baseDoc.pages.slice();
+      const origPage = baseDoc.pages[pageIndex];
+      const layers = origPage.layers.slice();
+      const clonedLayerNodes = new Map<number, DiagramNode[]>();
+
+      for (let i = 0; i < locations.length; i++) {
+        const { layerIndex, nodeIndex } = locations[i];
+        let nodes = clonedLayerNodes.get(layerIndex);
+        if (!nodes) {
+          nodes = origPage.layers[layerIndex].nodes.slice();
+          clonedLayerNodes.set(layerIndex, nodes);
+        }
+        const orig = nodes[nodeIndex] as ShapeNode;
+        const nextX = orig.x + dx;
+        const nextY = orig.y + dy;
+        nodes[nodeIndex] = { ...orig, x: nextX, y: nextY };
+
+        if (dx !== 0) {
+          patches.push({
+            op: 'replace',
+            path: ['pages', pageIndex, 'layers', layerIndex, 'nodes', nodeIndex, 'x'],
+            value: nextX,
+          });
+          inversePatches.push({
+            op: 'replace',
+            path: ['pages', pageIndex, 'layers', layerIndex, 'nodes', nodeIndex, 'x'],
+            value: orig.x,
+          });
+        }
+        if (dy !== 0) {
+          patches.push({
+            op: 'replace',
+            path: ['pages', pageIndex, 'layers', layerIndex, 'nodes', nodeIndex, 'y'],
+            value: nextY,
+          });
+          inversePatches.push({
+            op: 'replace',
+            path: ['pages', pageIndex, 'layers', layerIndex, 'nodes', nodeIndex, 'y'],
+            value: orig.y,
+          });
+        }
+      }
+
+      for (const [layerIndex, nodes] of clonedLayerNodes) {
+        layers[layerIndex] = { ...origPage.layers[layerIndex], nodes };
+      }
+
+      pages[pageIndex] = { ...origPage, layers };
+
+      if (baseDoc.meta.updatedAt !== nowIso) {
+        patches.push({ op: 'replace', path: ['meta', 'updatedAt'], value: nowIso });
+        inversePatches.push({
+          op: 'replace',
+          path: ['meta', 'updatedAt'],
+          value: baseDoc.meta.updatedAt,
+        });
+      }
+
+      const document: FlowForgeDocument = {
+        ...baseDoc,
+        pages,
+        meta: { ...baseDoc.meta, updatedAt: nowIso },
+      };
+
+      return { document, patches, inversePatches };
+    },
+  };
+}
+
+export interface ShapeGeometryPatch {
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  rotation?: number;
+  cornerRadius?: number;
+  aspectLocked?: boolean;
+}
+
+export function createUpdateShapeGeometryCommand(
+  shapeId: string,
+  patch: ShapeGeometryPatch,
+  coalesceKey?: string
+): DocumentCommand {
+  return {
+    type: 'shape.geometry',
+    label: 'Transform shape',
+    coalesceKey,
+    apply(draft, baseDoc) {
+      const shapes = collectEditableShapes(draft, baseDoc, new Set([shapeId]));
+      const node = shapes[0];
+      if (!node) return;
+      if (patch.x !== undefined) node.x = patch.x;
+      if (patch.y !== undefined) node.y = patch.y;
+      if (patch.w !== undefined) node.w = Math.max(MIN_SHAPE_SIZE, patch.w);
+      if (patch.h !== undefined) node.h = Math.max(MIN_SHAPE_SIZE, patch.h);
+      if (patch.rotation !== undefined) node.rotation = patch.rotation;
+      if (patch.aspectLocked !== undefined) node.aspectLocked = patch.aspectLocked;
+      if (patch.cornerRadius !== undefined) {
+        node.style.cornerRadius = clamp(
+          patch.cornerRadius,
+          0,
+          Math.min(node.w, node.h) / 2
+        );
+      }
+    },
+  };
+}
+
+export function createDeleteNodesCommand(nodeIds: string[]): DocumentCommand {
+  const idSet = new Set(nodeIds);
+  return {
+    type: 'nodes.delete',
+    label: 'Delete nodes',
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page || idSet.size === 0) return;
+
+      // Expand groups being deleted
+      for (const layer of page.layers) {
+        for (const n of layer.nodes) {
+          if (n.kind === 'group' && idSet.has(n.id)) {
+            for (const cid of n.childIds) idSet.add(cid);
+          }
+        }
+      }
+
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        layer.nodes = layer.nodes.filter((n) => {
+          if (n.locked) return true;
+          if (idSet.has(n.id)) return false;
+          if (n.kind === 'connector') {
+            const fromDeleted = n.from.kind !== 'free' && idSet.has(n.from.shapeId);
+            const toDeleted = n.to.kind !== 'free' && idSet.has(n.to.shapeId);
+            if (fromDeleted || toDeleted) return false;
+          }
+          return true;
+        });
+
+        // Clean up group child references, empty groups, and orphaned container parentIds
+        layer.nodes = layer.nodes.filter((n) => {
+          if (n.parentId && idSet.has(n.parentId)) {
+            n.parentId = null;
+          }
+          if (n.kind === 'group') {
+            n.childIds = n.childIds.filter((cid) => !idSet.has(cid));
+            return n.childIds.length > 0;
+          }
+          return true;
+        });
+      }
+    },
+  };
+}
+
+export function createAlignNodesCommand(
+  nodeIds: string[],
+  mode: AlignMode
+): DocumentCommand {
+  const idSet = new Set(nodeIds);
+  return {
+    type: `nodes.align.${mode}`,
+    label: `Align ${mode}`,
+    apply(draft, baseDoc) {
+      const shapes = collectEditableShapes(draft, baseDoc, idSet);
+      if (shapes.length < 2) return;
+
+      const entries = shapes.map((s) => ({ shape: s, aabb: getShapeAABB(s) }));
+      const minX = Math.min(...entries.map((e) => e.aabb.x));
+      const maxX = Math.max(...entries.map((e) => e.aabb.x + e.aabb.w));
+      const minY = Math.min(...entries.map((e) => e.aabb.y));
+      const maxY = Math.max(...entries.map((e) => e.aabb.y + e.aabb.h));
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+
+      for (const { shape, aabb } of entries) {
+        switch (mode) {
+          case 'left':
+            shape.x += minX - aabb.x;
+            break;
+          case 'center':
+            shape.x += midX - (aabb.x + aabb.w / 2);
+            break;
+          case 'right':
+            shape.x += maxX - (aabb.x + aabb.w);
+            break;
+          case 'top':
+            shape.y += minY - aabb.y;
+            break;
+          case 'middle':
+            shape.y += midY - (aabb.y + aabb.h / 2);
+            break;
+          case 'bottom':
+            shape.y += maxY - (aabb.y + aabb.h);
+            break;
+        }
+      }
+    },
+  };
+}
+
+export function createDistributeNodesCommand(
+  nodeIds: string[],
+  axis: DistributeAxis
+): DocumentCommand {
+  const idSet = new Set(nodeIds);
+  return {
+    type: `nodes.distribute.${axis}`,
+    label: `Distribute ${axis}`,
+    apply(draft, baseDoc) {
+      const shapes = collectEditableShapes(draft, baseDoc, idSet);
+      if (shapes.length < 3) return;
+
+      const entries = shapes.map((s) => ({ shape: s, aabb: getShapeAABB(s) }));
+      if (axis === 'horizontal') {
+        entries.sort((a, b) => a.aabb.x - b.aabb.x);
+        const first = entries[0].aabb;
+        const last = entries[entries.length - 1].aabb;
+        const totalSpan = last.x + last.w - first.x;
+        const totalWidths = entries.reduce((acc, e) => acc + e.aabb.w, 0);
+        const gap = (totalSpan - totalWidths) / (entries.length - 1);
+        let cursor = first.x + first.w + gap;
+        for (let i = 1; i < entries.length - 1; i++) {
+          entries[i].shape.x += cursor - entries[i].aabb.x;
+          cursor += entries[i].aabb.w + gap;
+        }
+      } else {
+        entries.sort((a, b) => a.aabb.y - b.aabb.y);
+        const first = entries[0].aabb;
+        const last = entries[entries.length - 1].aabb;
+        const totalSpan = last.y + last.h - first.y;
+        const totalHeights = entries.reduce((acc, e) => acc + e.aabb.h, 0);
+        const gap = (totalSpan - totalHeights) / (entries.length - 1);
+        let cursor = first.y + first.h + gap;
+        for (let i = 1; i < entries.length - 1; i++) {
+          entries[i].shape.y += cursor - entries[i].aabb.y;
+          cursor += entries[i].aabb.h + gap;
+        }
+      }
+    },
+  };
+}
+
+export function createSameSizeNodesCommand(
+  nodeIds: string[],
+  mode: SameSizeMode
+): DocumentCommand {
+  return {
+    type: `nodes.sameSize.${mode}`,
+    label: `Same size (${mode})`,
+    apply(draft, baseDoc) {
+      if (nodeIds.length < 2) return;
+      const idSet = new Set(nodeIds);
+      const shapes = collectEditableShapes(draft, baseDoc, idSet);
+      if (shapes.length < 2) return;
+
+      // Reference shape is the first selected ID if present, otherwise first editable shape
+      const ref = shapes.find((s) => s.id === nodeIds[0]) ?? shapes[0];
+      for (const s of shapes) {
+        if (s.id === ref.id) continue;
+        if (mode === 'width' || mode === 'both') s.w = ref.w;
+        if (mode === 'height' || mode === 'both') s.h = ref.h;
+      }
+    },
+  };
+}
+
+export function createArrangeNodesCommand(
+  nodeIds: string[],
+  direction: ArrangeDirection
+): DocumentCommand {
+  const idSet = new Set(nodeIds);
+  return {
+    type: `nodes.arrange.${direction}`,
+    label: `Arrange ${direction}`,
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page || idSet.size === 0) return;
+
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        const nodes = layer.nodes;
+        if (direction === 'front') {
+          const rest = nodes.filter((n) => !idSet.has(n.id));
+          const moved = nodes.filter((n) => idSet.has(n.id));
+          layer.nodes = [...rest, ...moved];
+        } else if (direction === 'back') {
+          const moved = nodes.filter((n) => idSet.has(n.id));
+          const rest = nodes.filter((n) => !idSet.has(n.id));
+          layer.nodes = [...moved, ...rest];
+        } else if (direction === 'forward') {
+          for (let i = nodes.length - 2; i >= 0; i--) {
+            if (idSet.has(nodes[i].id) && !idSet.has(nodes[i + 1].id)) {
+              const tmp = nodes[i];
+              nodes[i] = nodes[i + 1];
+              nodes[i + 1] = tmp;
+            }
+          }
+        } else if (direction === 'backward') {
+          for (let i = 1; i < nodes.length; i++) {
+            if (idSet.has(nodes[i].id) && !idSet.has(nodes[i - 1].id)) {
+              const tmp = nodes[i];
+              nodes[i] = nodes[i - 1];
+              nodes[i - 1] = tmp;
+            }
+          }
+        }
+      }
+    },
+  };
+}
+
+export function createGroupNodesCommand(
+  nodeIds: string[],
+  groupId: string
+): DocumentCommand {
+  const uniqueIds = Array.from(new Set(nodeIds));
+  return {
+    type: 'nodes.group',
+    label: 'Group nodes',
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page || uniqueIds.length < 2) return;
+      const layer = page.layers[0];
+      if (!layer || layer.locked) return;
+
+      const existingIds = new Set(layer.nodes.map((n) => n.id));
+      const validChildren = uniqueIds.filter((id) => existingIds.has(id));
+      if (validChildren.length < 2) return;
+
+      const group: GroupNode = {
+        id: groupId,
+        kind: 'group',
+        parentId: null,
+        childIds: validChildren,
+      };
+      layer.nodes.push(group);
+    },
+  };
+}
+
+export function createUngroupNodesCommand(nodeIds: string[]): DocumentCommand {
+  const idSet = new Set(nodeIds);
+  return {
+    type: 'nodes.ungroup',
+    label: 'Ungroup nodes',
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page || idSet.size === 0) return;
+
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        layer.nodes = layer.nodes.filter((n) => {
+          if (n.kind !== 'group') return true;
+          const matchesGroup =
+            idSet.has(n.id) || n.childIds.some((cid) => idSet.has(cid));
+          return !matchesGroup;
+        });
+      }
+    },
+  };
+}
+
+export function createSetNodesLockedCommand(
+  nodeIds: string[],
+  locked: boolean
+): DocumentCommand {
+  const idSet = new Set(nodeIds);
+  return {
+    type: locked ? 'nodes.lock' : 'nodes.unlock',
+    label: locked ? 'Lock nodes' : 'Unlock nodes',
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page) return;
+      for (const layer of page.layers) {
+        for (const node of layer.nodes) {
+          if (idSet.has(node.id)) {
+            node.locked = locked;
+          }
+        }
+      }
+    },
+  };
+}
+
+export function createSetNodesHiddenCommand(
+  nodeIds: string[],
+  hidden: boolean
+): DocumentCommand {
+  const idSet = new Set(nodeIds);
+  return {
+    type: hidden ? 'nodes.hide' : 'nodes.show',
+    label: hidden ? 'Hide nodes' : 'Show nodes',
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page) return;
+      for (const layer of page.layers) {
+        for (const node of layer.nodes) {
+          if (idSet.has(node.id)) {
+            node.hidden = hidden;
+          }
+        }
+      }
+    },
+  };
+}
+
+export function cloneNodesWithNewIds(
+  sourceNodes: DiagramNode[],
+  offsetX: number,
+  offsetY: number,
+  idFactory: (oldId: string, index: number) => string
+): { cloned: DiagramNode[]; idMap: Map<string, string> } {
+  const idMap = new Map<string, string>();
+  sourceNodes.forEach((n, i) => {
+    idMap.set(n.id, idFactory(n.id, i));
+  });
+
+  const cloned: DiagramNode[] = sourceNodes.map((orig) => {
+    const copy = structuredClone(orig);
+    copy.id = idMap.get(orig.id)!;
+    copy.locked = false;
+
+    if (copy.kind === 'shape' || copy.kind === 'container') {
+      copy.x += offsetX;
+      copy.y += offsetY;
+    } else if (copy.kind === 'group') {
+      copy.childIds = copy.childIds.map((cid) => idMap.get(cid) ?? cid);
+    } else if (copy.kind === 'connector') {
+      if (copy.from.kind !== 'free') {
+        copy.from.shapeId = idMap.get(copy.from.shapeId) ?? copy.from.shapeId;
+      } else {
+        copy.from.point = {
+          x: copy.from.point.x + offsetX,
+          y: copy.from.point.y + offsetY,
+        };
+      }
+      if (copy.to.kind !== 'free') {
+        copy.to.shapeId = idMap.get(copy.to.shapeId) ?? copy.to.shapeId;
+      } else {
+        copy.to.point = {
+          x: copy.to.point.x + offsetX,
+          y: copy.to.point.y + offsetY,
+        };
+      }
+      copy.waypoints = copy.waypoints.map((pt) => ({
+        x: pt.x + offsetX,
+        y: pt.y + offsetY,
+      }));
+    }
+
+    return copy;
+  });
+
+  return { cloned, idMap };
+}
+
+export function createPasteStyleCommand(
+  targetNodeIds: string[],
+  style: NodeStyle
+): DocumentCommand {
+  const idSet = new Set(targetNodeIds);
+  const styleCopy = structuredClone(style);
+  return {
+    type: 'nodes.pasteStyle',
+    label: 'Paste style',
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page) return;
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        for (const node of layer.nodes) {
+          if (idSet.has(node.id) && !node.locked && node.kind !== 'group') {
+            node.style = { ...node.style, ...styleCopy };
+          }
+        }
+      }
+    },
+  };
+}
+
+export function createUpdateGridCommand(
+  patch: Partial<Page['grid']>
+): DocumentCommand {
+  return {
+    type: 'page.grid.update',
+    label: 'Update grid settings',
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page) return;
+      Object.assign(page.grid, patch);
+    },
+  };
+}
+
+export function createToggleLayerFlagCommand(
+  layerId: string,
+  flag: 'visible' | 'locked'
+): DocumentCommand {
+  return {
+    type: `layer.toggle.${flag}`,
+    label: `Toggle layer ${flag}`,
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page) return;
+      const layer = page.layers.find((l) => l.id === layerId);
+      if (!layer) return;
+      layer[flag] = !layer[flag];
+    },
+  };
+}

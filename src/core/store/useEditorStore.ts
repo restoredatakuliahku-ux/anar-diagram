@@ -1,0 +1,180 @@
+import { create } from 'zustand';
+import type {
+  ConnectorEndpoint,
+  DiagramNode,
+  NodeStyle,
+  Point,
+  Rect,
+} from '@/core/model/types';
+import type { ViewportTransform } from '@/engine/geometry/geometry';
+import type {
+  AlignmentGuideLine,
+  SpacingGuideIndicator,
+} from '@/engine/guides/smartGuides';
+
+export type EditorTool = 'select' | 'pan' | 'connector' | 'place' | 'text';
+export type UiThemeMode = 'light' | 'dark' | 'system';
+
+export interface ContextMenuState {
+  screenX: number;
+  screenY: number;
+  world: Point;
+}
+
+export interface DraftConnectorState {
+  from: ConnectorEndpoint;
+  startPoint: Point;
+  currentPoint: Point;
+  hoverTarget?: { shapeId: string; portId?: string; point: Point };
+}
+
+export interface EditorStoreState {
+  selectedIds: string[];
+  hoveredId: string | null;
+  activeTool: EditorTool;
+  placingShapeType: string | null;
+  favoriteShapes: string[];
+  smartGuidesEnabled: boolean;
+  validateDangling: boolean;
+  viewport: ViewportTransform;
+  marquee: Rect | null;
+  draftConnector: DraftConnectorState | null;
+  activeGuides: AlignmentGuideLine[];
+  activeSpacings: SpacingGuideIndicator[];
+  dropTargetContainerId: string | null;
+  editingNodeId: string | null;
+  formatPainterStyle: NodeStyle | null;
+  uiThemeMode: UiThemeMode;
+  uiScale: number;
+  showMinimap: boolean;
+  toastMessage: string | null;
+  contextMenu: ContextMenuState | null;
+  clipboard: DiagramNode[];
+  copiedStyle: NodeStyle | null;
+  pasteCount: number;
+
+  setSelection: (ids: string[]) => void;
+  selectOnly: (id: string) => void;
+  toggleSelect: (id: string) => void;
+  clearSelection: () => void;
+  setHoveredId: (id: string | null) => void;
+  setActiveTool: (tool: EditorTool) => void;
+  startPlacingShape: (shapeType: string) => void;
+  toggleFavoriteShape: (shapeType: string) => void;
+  setSmartGuidesEnabled: (enabled: boolean) => void;
+  setValidateDangling: (enabled: boolean) => void;
+  setViewport: (
+    vp: ViewportTransform | ((prev: ViewportTransform) => ViewportTransform)
+  ) => void;
+  setMarquee: (rect: Rect | null) => void;
+  setDraftConnector: (draft: DraftConnectorState | null) => void;
+  setSmartGuidesVisual: (
+    guides: AlignmentGuideLine[],
+    spacings: SpacingGuideIndicator[]
+  ) => void;
+  setDropTargetContainerId: (id: string | null) => void;
+  setEditingNodeId: (id: string | null) => void;
+  setFormatPainterStyle: (style: NodeStyle | null) => void;
+  setUiThemeMode: (mode: UiThemeMode) => void;
+  setUiScale: (scale: number) => void;
+  setShowMinimap: (show: boolean) => void;
+  showToast: (msg: string) => void;
+  setContextMenu: (menu: ContextMenuState | null) => void;
+  setClipboard: (nodes: DiagramNode[]) => void;
+  incrementPasteCount: () => number;
+  setCopiedStyle: (style: NodeStyle | null) => void;
+}
+
+export const useEditorStore = create<EditorStoreState>((set, get) => ({
+  selectedIds: [],
+  hoveredId: null,
+  activeTool: 'select',
+  placingShapeType: null,
+  favoriteShapes: ['process', 'decision', 'terminator', 'database', 'router'],
+  smartGuidesEnabled: true,
+  validateDangling: true,
+  viewport: { offsetX: 80, offsetY: 64, zoom: 1 },
+  marquee: null,
+  draftConnector: null,
+  activeGuides: [],
+  activeSpacings: [],
+  dropTargetContainerId: null,
+  editingNodeId: null,
+  formatPainterStyle: null,
+  uiThemeMode: 'light',
+  uiScale: 1,
+  showMinimap: true,
+  toastMessage: null,
+  contextMenu: null,
+  clipboard: [],
+  copiedStyle: null,
+  pasteCount: 0,
+
+  setSelection: (ids) => set({ selectedIds: Array.from(new Set(ids)) }),
+  selectOnly: (id) => set({ selectedIds: [id] }),
+  toggleSelect: (id) =>
+    set((state) => {
+      const exists = state.selectedIds.includes(id);
+      return {
+        selectedIds: exists
+          ? state.selectedIds.filter((s) => s !== id)
+          : [...state.selectedIds, id],
+      };
+    }),
+  clearSelection: () => set({ selectedIds: [] }),
+  setHoveredId: (hoveredId) => set({ hoveredId }),
+  setActiveTool: (activeTool) =>
+    set({
+      activeTool,
+      placingShapeType: activeTool === 'place' ? get().placingShapeType : null,
+      draftConnector: null,
+    }),
+  startPlacingShape: (shapeType) =>
+    set({
+      activeTool: 'place',
+      placingShapeType: shapeType,
+    }),
+  toggleFavoriteShape: (shapeType) =>
+    set((state) => ({
+      favoriteShapes: state.favoriteShapes.includes(shapeType)
+        ? state.favoriteShapes.filter((s) => s !== shapeType)
+        : [...state.favoriteShapes, shapeType],
+    })),
+  setSmartGuidesEnabled: (smartGuidesEnabled) => set({ smartGuidesEnabled }),
+  setValidateDangling: (validateDangling) => set({ validateDangling }),
+  setViewport: (vp) =>
+    set((state) => ({
+      viewport: typeof vp === 'function' ? vp(state.viewport) : vp,
+    })),
+  setMarquee: (marquee) => set({ marquee }),
+  setDraftConnector: (draftConnector) => set({ draftConnector }),
+  setSmartGuidesVisual: (activeGuides, activeSpacings) =>
+    set({ activeGuides, activeSpacings }),
+  setDropTargetContainerId: (dropTargetContainerId) => set({ dropTargetContainerId }),
+  setEditingNodeId: (editingNodeId) => set({ editingNodeId }),
+  setFormatPainterStyle: (formatPainterStyle) => set({ formatPainterStyle }),
+  setUiThemeMode: (uiThemeMode) => set({ uiThemeMode }),
+  setUiScale: (uiScale) => set({ uiScale }),
+  setShowMinimap: (showMinimap) => set({ showMinimap }),
+  showToast: (toastMessage) => {
+    set({ toastMessage });
+    window.setTimeout(() => {
+      if (get().toastMessage === toastMessage) {
+        set({ toastMessage: null });
+      }
+    }, 2400);
+  },
+  setContextMenu: (contextMenu) => set({ contextMenu }),
+  setClipboard: (nodes) =>
+    set({
+      clipboard: nodes.map((n) => structuredClone(n)),
+      pasteCount: 0,
+    }),
+  incrementPasteCount: () => {
+    const next = get().pasteCount + 1;
+    set({ pasteCount: next });
+    return next;
+  },
+  setCopiedStyle: (copiedStyle) =>
+    set({ copiedStyle: copiedStyle ? structuredClone(copiedStyle) : null }),
+}));

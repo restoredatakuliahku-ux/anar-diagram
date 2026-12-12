@@ -1,0 +1,480 @@
+import type {
+  ConnectorNode,
+  ContainerNode,
+  FlowForgeDocument,
+  Page,
+  Point,
+  Rect,
+  ShapeNode,
+} from '@/core/model/types';
+import { buildShapePathIR } from '@/engine/shapes/shapeRegistry';
+import { getShapeAABB, mergeRects } from '@/engine/geometry/geometry';
+import { resolveConnectorGeometry, getPointAtRatio } from '@/engine/connectors/connectorGeometry';
+import { deriveGradientEndColor } from '@/engine/styling/stylePresets';
+import { estimateTextWidth, layoutWrappedText } from '@/engine/text/textLayout';
+import { formatUmlMember, getUmlClassData } from '@/engine/domains/umlClass';
+import { getErdEntityData } from '@/engine/domains/erd';
+import { computeSequenceActivations, isSequenceLifeline, LIFELINE_HEAD_HEIGHT } from '@/engine/domains/umlSequence';
+import { getSwimlaneData } from '@/engine/domains/swimlane';
+
+export interface SvgExportOptions {
+  area?: 'page' | 'selection';
+  selectedIds?: string[];
+  transparentBg?: boolean;
+  padding?: number;
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function dashArrayAttr(dash?: 'solid' | 'dashed' | 'dotted'): string {
+  if (dash === 'dashed') return ' stroke-dasharray="6 4"';
+  if (dash === 'dotted') return ' stroke-dasharray="2 3"';
+  return '';
+}
+
+function renderMarkerSvg(
+  tip: Point,
+  angleRad: number,
+  marker: string,
+  color: string,
+  strokeWidth: number
+): string {
+  if (!marker || marker === 'none') return '';
+  const deg = (angleRad * 180) / Math.PI;
+  const s = 10;
+  let body = '';
+
+  switch (marker) {
+    case 'arrow':
+      body = `<path d="M 0 0 L ${-s} ${-s * 0.45} L ${-s * 0.8} 0 L ${-s} ${s * 0.45} Z" fill="${color}"/>`;
+      break;
+    case 'open':
+      body = `<path d="M ${-s} ${-s * 0.45} L 0 0 L ${-s} ${s * 0.45}" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      break;
+    case 'uml-inheritance':
+      body = `<path d="M 0 0 L ${-s * 1.1} ${-s * 0.55} L ${-s * 1.1} ${s * 0.55} Z" fill="#FFFFFF" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      break;
+    case 'diamond':
+    case 'uml-aggregation':
+      body = `<path d="M 0 0 L ${-s * 0.7} ${-s * 0.45} L ${-s * 1.4} 0 L ${-s * 0.7} ${s * 0.45} Z" fill="#FFFFFF" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      break;
+    case 'diamond-filled':
+    case 'uml-composition':
+      body = `<path d="M 0 0 L ${-s * 0.7} ${-s * 0.45} L ${-s * 1.4} 0 L ${-s * 0.7} ${s * 0.45} Z" fill="${color}" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      break;
+    case 'circle':
+      body = `<circle cx="${-s * 0.45}" cy="0" r="${s * 0.42}" fill="#FFFFFF" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      break;
+    case 'crow-one':
+      body = `<path d="M ${-s * 0.45} ${-s * 0.5} V ${s * 0.5} M ${-s * 0.85} ${-s * 0.5} V ${s * 0.5}" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      break;
+    case 'crow-many':
+      body = `<path d="M ${-s} 0 L 0 ${-s * 0.55} M ${-s} 0 L 0 ${s * 0.55} M ${-s} 0 L 0 0" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      break;
+    case 'crow-zero-one':
+      body = `<path d="M ${-s * 0.4} ${-s * 0.5} V ${s * 0.5}" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/><circle cx="${-s}" cy="0" r="${s * 0.35}" fill="#FFFFFF" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      break;
+    case 'crow-zero-many':
+      body = `<path d="M ${-s * 0.85} 0 L 0 ${-s * 0.55} M ${-s * 0.85} 0 L 0 ${s * 0.55}" fill="none" stroke="${color}" stroke-width="${strokeWidth}"/><circle cx="${-s * 1.25}" cy="0" r="${s * 0.35}" fill="#FFFFFF" stroke="${color}" stroke-width="${strokeWidth}"/>`;
+      break;
+    default:
+      return '';
+  }
+
+  return `<g transform="translate(${tip.x.toFixed(2)},${tip.y.toFixed(2)}) rotate(${deg.toFixed(2)})">${body}</g>`;
+}
+
+function renderContainerSvg(c: ContainerNode): string {
+  const stroke = c.style.stroke ?? '#64748B';
+  const fill = c.style.fill ?? 'rgba(100,116,139,0.05)';
+  const sw = c.style.strokeWidth ?? 1.5;
+  const dash = dashArrayAttr(c.style.strokeDash);
+  const titleEl = c.altText ? `<desc>${escapeXml(c.altText)}</desc>` : '';
+
+  if (c.containerType === 'swimlane') {
+    const swData = getSwimlaneData(c);
+    if (swData) {
+      const parts: string[] = [
+        `<rect x="${c.x}" y="${c.y}" width="${c.w}" height="${c.h}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${sw}"/>`,
+      ];
+      if (swData.orientation === 'horizontal') {
+        parts.push(
+          `<rect x="${c.x}" y="${c.y}" width="${c.w}" height="28" fill="${stroke}1A" stroke="${stroke}" stroke-width="${sw}"/>`,
+          `<text x="${c.x + c.w / 2}" y="${c.y + 18}" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="700" fill="#1B1F27">${escapeXml(c.title ?? 'Swimlane')}</text>`
+        );
+        let curY = c.y + 28;
+        for (const lane of swData.lanes) {
+          const lh = Math.max(64, lane.size);
+          parts.push(
+            `<rect x="${c.x}" y="${curY}" width="${c.w}" height="${lh}" fill="${lane.tint ?? 'none'}" stroke="${stroke}" stroke-width="${sw}"/>`,
+            `<rect x="${c.x}" y="${curY}" width="${swData.headerSize}" height="${lh}" fill="${stroke}10" stroke="${stroke}" stroke-width="${sw}"/>`,
+            `<text x="${c.x + swData.headerSize / 2}" y="${curY + lh / 2}" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#1B1F27" transform="rotate(-90 ${c.x + swData.headerSize / 2} ${curY + lh / 2})">${escapeXml(lane.title)}</text>`
+          );
+          curY += lh;
+        }
+      } else {
+        let curX = c.x;
+        for (const lane of swData.lanes) {
+          const lw = Math.max(80, lane.size);
+          parts.push(
+            `<rect x="${curX}" y="${c.y}" width="${lw}" height="${c.h}" fill="${lane.tint ?? 'none'}" stroke="${stroke}" stroke-width="${sw}"/>`,
+            `<rect x="${curX}" y="${c.y}" width="${lw}" height="${swData.headerSize}" fill="${stroke}14" stroke="${stroke}" stroke-width="${sw}"/>`,
+            `<text x="${curX + lw / 2}" y="${c.y + swData.headerSize / 2 + 4}" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#1B1F27">${escapeXml(lane.title)}</text>`
+          );
+          curX += lw;
+        }
+      }
+      return `<g data-container-id="${escapeXml(c.id)}">${titleEl}${parts.join('')}</g>`;
+    }
+  }
+
+  if (c.containerType === 'uml-package') {
+    const tabW = Math.min(c.w * 0.55, Math.max(96, (c.title?.length ?? 7) * 8 + 20));
+    const tabH = 24;
+    return `<g data-container-id="${escapeXml(c.id)}">${titleEl}
+      <rect x="${c.x}" y="${c.y}" width="${tabW}" height="${tabH}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>
+      <rect x="${c.x}" y="${c.y + tabH}" width="${c.w}" height="${Math.max(20, c.h - tabH)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>
+      ${c.title ? `<text x="${c.x + 8}" y="${c.y + 15}" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#1B1F27">${escapeXml(c.title)}</text>` : ''}
+    </g>`;
+  }
+
+  if (c.containerType === 'uml-fragment') {
+    const op = String((c.data?.operator as string | undefined) ?? c.title ?? 'alt');
+    const guard = String((c.data?.guard as string | undefined) ?? '');
+    const tabW = Math.max(52, op.length * 9 + 24);
+    const tabH = 24;
+    return `<g data-container-id="${escapeXml(c.id)}">${titleEl}
+      <rect x="${c.x}" y="${c.y}" width="${c.w}" height="${c.h}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>
+      <path d="M ${c.x} ${c.y} H ${c.x + tabW} V ${c.y + tabH - 8} L ${c.x + tabW - 8} ${c.y + tabH} H ${c.x} Z" fill="#FFFFFF" stroke="${stroke}" stroke-width="${sw}"/>
+      <text x="${c.x + 8}" y="${c.y + 15}" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="${stroke}">${escapeXml(op)}</text>
+      ${guard ? `<text x="${c.x + tabW + 10}" y="${c.y + 15}" font-family="JetBrains Mono, monospace" font-size="11" fill="#475569">${escapeXml(guard)}</text>` : ''}
+    </g>`;
+  }
+
+  const rx = Math.min(c.style.cornerRadius ?? 6, 16);
+  const textAnchor = c.containerType === 'uml-boundary' ? 'middle' : 'start';
+  const textX = c.containerType === 'uml-boundary' ? c.x + c.w / 2 : c.x + 10;
+  return `<g data-container-id="${escapeXml(c.id)}">${titleEl}
+    <rect x="${c.x}" y="${c.y}" width="${c.w}" height="${c.h}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${dash}/>
+    ${c.title ? `<text x="${textX}" y="${c.y + 18}" text-anchor="${textAnchor}" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="${stroke}">${escapeXml(c.title)}</text>` : ''}
+  </g>`;
+}
+
+/**
+ * Exports a page (or selection) to standalone WCAG-accessible Vector SVG using the exact Shared IR (ADR-0002).
+ */
+export function exportPageToSvg(
+  doc: FlowForgeDocument,
+  page: Page,
+  options: SvgExportOptions = {}
+): string {
+  const area = options.area ?? 'page';
+  const selSet = new Set(options.selectedIds ?? []);
+  const pad = options.padding ?? 24;
+
+  const shapes: ShapeNode[] = [];
+  const connectors: ConnectorNode[] = [];
+  const containers: ContainerNode[] = [];
+  const shapeMap = new Map<string, ShapeNode>();
+
+  for (const layer of page.layers) {
+    if (!layer.visible) continue;
+    for (const n of layer.nodes) {
+      if (n.hidden) continue;
+      if (area === 'selection' && selSet.size > 0 && !selSet.has(n.id)) continue;
+      if (n.kind === 'shape') {
+        shapes.push(n);
+        shapeMap.set(n.id, n);
+      } else if (n.kind === 'container') {
+        containers.push(n);
+      } else if (n.kind === 'connector') {
+        connectors.push(n);
+      }
+    }
+  }
+
+  let viewBox: Rect = { x: 0, y: 0, w: page.size.width, h: page.size.height };
+  if (area === 'selection' && (shapes.length > 0 || containers.length > 0)) {
+    const boxes: Rect[] = [
+      ...shapes.map((s) => getShapeAABB(s)),
+      ...containers.map((c) => ({ x: c.x, y: c.y, w: c.w, h: c.h })),
+    ];
+    const merged = mergeRects(boxes);
+    if (merged) {
+      viewBox = {
+        x: merged.x - pad,
+        y: merged.y - pad,
+        w: Math.max(100, merged.w + pad * 2),
+        h: Math.max(80, merged.h + pad * 2),
+      };
+    }
+  }
+
+  const defs: string[] = [];
+  const body: string[] = [];
+
+  // Background
+  if (!options.transparentBg) {
+    body.push(
+      `<rect x="${viewBox.x}" y="${viewBox.y}" width="${viewBox.w}" height="${viewBox.h}" fill="${escapeXml(doc.theme.pageBackground || '#FFFFFF')}"/>`
+    );
+  }
+
+  // 1. Containers
+  const sortedContainers = [...containers].sort((a, b) => b.w * b.h - a.w * a.h);
+  for (const c of sortedContainers) {
+    body.push(renderContainerSvg(c));
+  }
+
+  // 2. Shapes via Shared Path IR + UML Class + ERD Table
+  for (const s of shapes) {
+    const cx = s.x + s.w / 2;
+    const cy = s.y + s.h / 2;
+    const ir = buildShapePathIR(s);
+
+    let fillAttr = 'none';
+    if (s.style.fill && s.style.fillType !== 'none' && s.style.fill !== 'transparent') {
+      if (s.style.fillType === 'linear-gradient') {
+        const gid = `grad-${s.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+        defs.push(
+          `<linearGradient id="${gid}" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${s.style.fill}"/><stop offset="100%" stop-color="${deriveGradientEndColor(s.style.fill)}"/></linearGradient>`
+        );
+        fillAttr = `url(#${gid})`;
+      } else if (s.style.fillType === 'radial-gradient') {
+        const gid = `grad-${s.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+        defs.push(
+          `<radialGradient id="${gid}"><stop offset="0%" stop-color="${deriveGradientEndColor(s.style.fill)}"/><stop offset="100%" stop-color="${s.style.fill}"/></radialGradient>`
+        );
+        fillAttr = `url(#${gid})`;
+      } else {
+        fillAttr = s.style.fill;
+      }
+    }
+
+    const stroke =
+      s.style.stroke && s.style.stroke !== 'transparent' ? s.style.stroke : 'none';
+    const sw = s.style.strokeWidth ?? 1.5;
+    const opacityAttr =
+      s.style.opacity !== undefined && s.style.opacity < 1
+        ? ` opacity="${s.style.opacity}"`
+        : '';
+
+    const transforms = [`translate(${cx.toFixed(2)},${cy.toFixed(2)})`];
+    if (s.rotation) transforms.push(`rotate(${s.rotation})`);
+    if (s.flipX || s.flipY) transforms.push(`scale(${s.flipX ? -1 : 1},${s.flipY ? -1 : 1})`);
+
+    const inner: string[] = [];
+    if (s.altText) inner.push(`<desc>${escapeXml(s.altText)}</desc>`);
+
+    inner.push(
+      `<path d="${ir.outline}" fill="${fillAttr}" stroke="${stroke}" stroke-width="${sw}"${dashArrayAttr(s.style.strokeDash)}/>`
+    );
+
+    if (ir.details) {
+      const detailDash = isSequenceLifeline(s) ? ' stroke-dasharray="5 5"' : '';
+      for (const d of ir.details) {
+        inner.push(
+          `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}"${detailDash}/>`
+        );
+      }
+    }
+
+    const umlClass = getUmlClassData(s);
+    const erdData = getErdEntityData(s);
+    const hw = s.w / 2;
+    const hh = s.h / 2;
+
+    if (umlClass) {
+      const headerH = umlClass.stereotype === 'class' ? 36 : 48;
+      inner.push(
+        `<rect x="${-hw}" y="${-hh}" width="${s.w}" height="${headerH}" fill="${stroke}18"/>`
+      );
+      inner.push(
+        `<line x1="${-hw}" y1="${-hh + headerH}" x2="${hw}" y2="${-hh + headerH}" stroke="${stroke}" stroke-width="1"/>`
+      );
+      if (umlClass.stereotype !== 'class') {
+        inner.push(
+          `<text x="0" y="${-hh + 17}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="${stroke}">«${escapeXml(umlClass.stereotype)}»</text>`
+        );
+        inner.push(
+          `<text x="0" y="${-hh + 37}" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="700" fill="#1B1F27">${escapeXml(umlClass.className)}</text>`
+        );
+      } else {
+        inner.push(
+          `<text x="0" y="${-hh + 22}" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="700" fill="#1B1F27">${escapeXml(umlClass.className)}</text>`
+        );
+      }
+
+      let cyPos = -hh + headerH;
+      if (umlClass.showAttributes) {
+        umlClass.attributes.forEach((a, i) => {
+          inner.push(
+            `<text x="${-hw + 8}" y="${cyPos + 18 + i * 20}" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#1B1F27">${escapeXml(formatUmlMember(a, false))}</text>`
+          );
+        });
+        cyPos += Math.max(1, umlClass.attributes.length) * 20 + 10;
+        if (umlClass.showMethods) {
+          inner.push(
+            `<line x1="${-hw}" y1="${cyPos}" x2="${hw}" y2="${cyPos}" stroke="${stroke}" stroke-width="1"/>`
+          );
+        }
+      }
+      if (umlClass.showMethods) {
+        umlClass.methods.forEach((m, i) => {
+          inner.push(
+            `<text x="${-hw + 8}" y="${cyPos + 18 + i * 20}" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#1B1F27">${escapeXml(formatUmlMember(m, true))}</text>`
+          );
+        });
+      }
+    } else if (erdData) {
+      const headerH = 34;
+      inner.push(
+        `<rect x="${-hw}" y="${-hh}" width="${s.w}" height="${headerH}" fill="${stroke}20"/>`
+      );
+      inner.push(
+        `<line x1="${-hw}" y1="${-hh + headerH}" x2="${hw}" y2="${-hh + headerH}" stroke="${stroke}" stroke-width="1"/>`
+      );
+      inner.push(
+        `<text x="0" y="${-hh + 21}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700" fill="#1B1F27">${escapeXml(erdData.tableName)}</text>`
+      );
+      erdData.columns.forEach((col, i) => {
+        const y = -hh + headerH + 19 + i * 22;
+        const badge = col.isPk ? '[PK] ' : col.isFk ? '[FK] ' : '';
+        inner.push(
+          `<text x="${-hw + 8}" y="${y}" font-family="JetBrains Mono, monospace" font-size="11" fill="#1B1F27">${escapeXml(badge + col.name)}</text>`
+        );
+        inner.push(
+          `<text x="${hw - 8}" y="${y}" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#64748B">${escapeXml(col.dataType)}</text>`
+        );
+      });
+    } else if (s.text?.content) {
+      const fontSize = s.text.fontSize ?? 13;
+      const fontFamily = s.text.fontFamily ?? 'Inter, sans-serif';
+      const fontWeight = s.text.fontWeight === 'bold' ? '700' : '400';
+      const fontStyle = s.text.fontStyle ?? 'normal';
+      const fillTxt = s.text.color ?? '#1B1F27';
+      const textDec =
+        s.text.textDecoration && s.text.textDecoration !== 'none'
+          ? ` text-decoration="${s.text.textDecoration}"`
+          : '';
+      const counterRot =
+        s.rotation && s.text.rotateWithShape === false
+          ? ` transform="rotate(${-s.rotation})"`
+          : '';
+
+      if (s.shapeType === 'uml-lifeline') {
+        inner.push(
+          `<text x="0" y="${-hh + LIFELINE_HEAD_HEIGHT / 2 + 4}" text-anchor="middle" font-family="${escapeXml(fontFamily)}" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fillTxt}">${escapeXml(s.text.content)}</text>`
+        );
+      } else {
+        const layout = layoutWrappedText(s.text.content, Math.max(20, s.w - 20), s.text, (str) =>
+          estimateTextWidth(str, fontSize, fontWeight === '700')
+        );
+        const alignH = s.text.alignH ?? 'center';
+        const anchor = alignH === 'left' ? 'start' : alignH === 'right' ? 'end' : 'middle';
+        const xPos = alignH === 'left' ? -hw + 10 : alignH === 'right' ? hw - 10 : 0;
+        const startY = -layout.totalHeight / 2 + layout.lineHeight * 0.72;
+        const tspans = layout.lines
+          .map(
+            (ln, idx) =>
+              `<tspan x="${xPos}" y="${(startY + idx * layout.lineHeight).toFixed(1)}">${escapeXml(ln.text)}</tspan>`
+          )
+          .join('');
+        inner.push(
+          `<text text-anchor="${anchor}" font-family="${escapeXml(fontFamily)}" font-size="${fontSize}" font-weight="${fontWeight}" font-style="${fontStyle}" fill="${fillTxt}"${textDec}${counterRot}>${tspans}</text>`
+        );
+      }
+    }
+
+    body.push(
+      `<g data-shape-id="${escapeXml(s.id)}" transform="${transforms.join(' ')}"${opacityAttr}>${inner.join('')}</g>`
+    );
+  }
+
+  // 2b. Sequence Activation Bars
+  if (shapes.some((s) => isSequenceLifeline(s))) {
+    const bars = computeSequenceActivations(shapes, connectors);
+    for (const bar of bars) {
+      body.push(
+        `<rect x="${bar.x}" y="${bar.startY}" width="${bar.width}" height="${bar.endY - bar.startY}" fill="#EEF0FF" stroke="#4F46E5" stroke-width="1.25"/>`
+      );
+    }
+  }
+
+  // 3. Connectors
+  for (const conn of connectors) {
+    const res = resolveConnectorGeometry(conn, shapeMap);
+    if (!res || res.points.length < 2) continue;
+
+    const stroke = conn.style.stroke ?? '#64748B';
+    const sw = conn.style.strokeWidth ?? 1.5;
+    let d: string;
+    if (res.isCurved && res.bezier) {
+      const [p0, cp1, cp2, p3] = res.bezier;
+      d = `M ${p0.x.toFixed(2)} ${p0.y.toFixed(2)} C ${cp1.x.toFixed(2)} ${cp1.y.toFixed(2)} ${cp2.x.toFixed(2)} ${cp2.y.toFixed(2)} ${p3.x.toFixed(2)} ${p3.y.toFixed(2)}`;
+    } else {
+      d = res.points
+        .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
+        .join(' ');
+    }
+
+    const parts = [
+      `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"${dashArrayAttr(conn.style.strokeDash)}/>`,
+    ];
+
+    const pts = res.points;
+    if (conn.arrowEnd && conn.arrowEnd !== 'none') {
+      const tip = pts[pts.length - 1];
+      const prev = res.isCurved && res.bezier ? res.bezier[2] : pts[pts.length - 2];
+      parts.push(
+        renderMarkerSvg(tip, Math.atan2(tip.y - prev.y, tip.x - prev.x), conn.arrowEnd, stroke, sw)
+      );
+    }
+    if (conn.arrowStart && conn.arrowStart !== 'none') {
+      const tip = pts[0];
+      const next = res.isCurved && res.bezier ? res.bezier[1] : pts[1];
+      parts.push(
+        renderMarkerSvg(tip, Math.atan2(tip.y - next.y, tip.x - next.x), conn.arrowStart, stroke, sw)
+      );
+    }
+
+    if (conn.labels) {
+      for (const lbl of conn.labels) {
+        if (!lbl.text) continue;
+        const pos = getPointAtRatio(pts, lbl.t);
+        const w = estimateTextWidth(lbl.text, 12, false) + 10;
+        if (lbl.background !== false) {
+          parts.push(
+            `<rect x="${(pos.x - w / 2).toFixed(1)}" y="${(pos.y - 9).toFixed(1)}" width="${w.toFixed(1)}" height="18" rx="3" fill="#FFFFFF"/>`
+          );
+        }
+        parts.push(
+          `<text x="${pos.x.toFixed(1)}" y="${(pos.y + 4).toFixed(1)}" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#1B1F27">${escapeXml(lbl.text)}</text>`
+        );
+      }
+    }
+
+    body.push(`<g data-connector-id="${escapeXml(conn.id)}">${parts.join('')}</g>`);
+  }
+
+  const docTitle = `${doc.title} — ${page.name}`;
+  const docDesc = page.altText ?? doc.altText ?? `Diagram created with FlowForge`;
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(viewBox.w)}" height="${Math.round(viewBox.h)}" viewBox="${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}" role="img">`,
+    `<title>${escapeXml(docTitle)}</title>`,
+    `<desc>${escapeXml(docDesc)}</desc>`,
+    defs.length > 0 ? `<defs>${defs.join('')}</defs>` : '',
+    body.join('\n'),
+    '</svg>',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}

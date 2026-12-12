@@ -1,0 +1,95 @@
+{
+  "app": {
+    "name": "FlowForge",
+    "phaseBadge": "v1.0.0"
+  },
+  "toolbar": {
+    "select": "Pilih (V)",
+    "pan": "Geser (H)",
+    "connector": "Konektor (C)",
+    "text": "Teks Bebas (T)",
+    "save": "Simpan .ffd (Ctrl+S)",
+    "open": "Buka .ffd (Ctrl+O)",
+    "export": "Ekspor (Ctrl+E)",
+    "importAsset": "Impor SVG/Gambar",
+    "history": "Riwayat Versi",
+    "welcome": "Template & Beranda",
+    "commandPalette": "Command Palette (Ctrl+K)",
+    "findReplace": "Cari & Ganti (Ctrl+F)",
+    "runBenchmark": "Benchmark 2.000",
+    "undo": "Urungkan",
+    "redo": "Ulangi",
+    "group": "Grup",
+    "ungroup": "Pisah Grup",
+    "duplicate": "Duplikat",
+    "lock": "Kunci",
+    "unlock": "Buka Kunci",
+    "delete": "Hapus",
+    "fitPage": "Pas Halaman",
+    "fitSelection": "Pas Seleksi",
+    "zoom100": "100%",
+    "themeLight": "Terang",
+    "themeDark": "Gelap"
+  },
+  "library": {
+    "tabLibrary": "Library",
+    "tabLayers": "Layer",
+    "tabPages": "Halaman",
+    "searchPlaceholder": "Cari shape...",
+    "favorites": "Favorit",
+    "general": "Umum",
+    "flowchart": "Flowchart",
+    "uml": "UML",
+    "erd": "ERD",
+    "network": "Jaringan",
+    "bpmn": "BPMN 2.0",
+    "c4Cloud": "C4 & Cloud",
+    "wireframe": "Wireframe UI",
+    "containers": "Container"
+  },
+  "panels": {
+    "inspector": "Inspector",
+    "telemetry": "Telemetri Engine"
+  },
+  "inspector": {
+    "noSelection": "Pilih shape atau konektor di kanvas, atau drag dari port biru untuk menyambung.",
+    "multiSelection": "{{count}} objek terpilih",
+    "pageSettings": "Properti Halaman",
+    "diagramTheme": "Tema Diagram",
+    "rotation": "Rotasi",
+    "cornerRadius": "Radius Sudut",
+    "aspectLock": "Kunci Rasio",
+    "copyStyle": "Salin Gaya",
+    "pasteStyle": "Tempel Gaya"
+  },
+  "connector": {
+    "routing": "Tipe Routing",
+    "arrowStart": "Ujung Awal",
+    "arrowEnd": "Ujung Akhir",
+    "lineStyle": "Gaya Garis",
+    "jumpStyle": "Persilangan",
+    "strokeColor": "Warna Garis",
+    "strokeWidth": "Ketebalan",
+    "label": "Label Konektor",
+    "labelPosition": "Posisi Label",
+    "resetWaypoints": "Reset Waypoint",
+    "danglingWarning": "Konektor belum tersambung di salah satu ujung."
+  },
+  "metrics": {
+    "frameTime": "Render Konten",
+    "workerRoute": "Worker Route",
+    "visibleNodes": "Node Terlihat",
+    "totalShapes": "Total Shape",
+    "historyDepth": "Riwayat Undo"
+  },
+  "status": {
+    "zoom": "Zoom",
+    "grid": "Grid",
+    "gridDot": "Titik",
+    "gridLine": "Garis",
+    "snap": "Snap",
+    "guides": "Smart Guides",
+    "selectedCount": "{{count}} terpilih",
+    "hintPanZoom": "Hover shape → drag port / klik panah biru · Tab = quick-create · C = konektor"
+  }
+}

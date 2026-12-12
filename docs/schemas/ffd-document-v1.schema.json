@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowforge.app/schemas/ffd-document-v1.schema.json",
+  "title": "FlowForge Document (.ffd) v1",
+  "description": "Skema resmi document.json di dalam arsip FlowForge Diagram (.ffd).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "title", "pages", "theme", "assets", "meta"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string" },
+    "diagramMode": {
+      "type": "string",
+      "enum": [
+        "general",
+        "flowchart",
+        "uml-class",
+        "uml-sequence",
+        "uml-usecase",
+        "erd",
+        "network"
+      ],
+      "default": "general"
+    },
+    "altText": { "type": "string" },
+    "activePageId": { "type": "string" },
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/Page" }
+    },
+    "theme": { "$ref": "#/$defs/DiagramTheme" },
+    "stylePresets": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/StylePreset" }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/AssetEntry" }
+    },
+    "meta": {
+      "type": "object",
+      "required": ["createdAt", "updatedAt"],
+      "properties": {
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "author": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "tags": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "$defs": {
+    "Point": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    },
+    "AssetEntry": {
+      "type": "object",
+      "required": ["hash", "mimeType", "path", "byteSize"],
+      "properties": {
+        "hash": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "path": { "type": "string" },
+        "byteSize": { "type": "integer", "minimum": 0 },
+        "width": { "type": "number" },
+        "height": { "type": "number" }
+      }
+    },
+    "DiagramTheme": {
+      "type": "object",
+      "required": ["id", "name", "pageBackground", "palette", "defaultFontFamily"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "pageBackground": { "type": "string" },
+        "sketchMode": { "type": "boolean", "default": false },
+        "defaultFontFamily": { "type": "string" },
+        "palette": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "StylePreset": {
+      "type": "object",
+      "required": ["id", "name", "style"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "style": { "$ref": "#/$defs/NodeStyle" }
+      }
+    },
+    "Page": {
+      "type": "object",
+      "required": ["id", "name", "size", "grid", "layers"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "altText": { "type": "string" },
+        "size": {
+          "type": "object",
+          "required": ["preset", "width", "height", "orientation", "showBounds"],
+          "properties": {
+            "preset": { "type": "string", "enum": ["A4", "A3", "Letter", "Custom"] },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "orientation": { "type": "string", "enum": ["portrait", "landscape"] },
+            "showBounds": { "type": "boolean" }
+          }
+        },
+        "grid": {
+          "type": "object",
+          "required": ["visible", "snap", "size", "type"],
+          "properties": {
+            "visible": { "type": "boolean" },
+            "snap": { "type": "boolean" },
+            "size": { "type": "number", "exclusiveMinimum": 0 },
+            "type": { "type": "string", "enum": ["dot", "line"] }
+          }
+        },
+        "guides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "axis", "position"],
+            "properties": {
+              "id": { "type": "string" },
+              "axis": { "type": "string", "enum": ["x", "y"] },
+              "position": { "type": "number" }
+            }
+          }
+        },
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Layer" }
+        }
+      }
+    },
+    "Layer": {
+      "type": "object",
+      "required": ["id", "name", "visible", "locked", "nodes"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "visible": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "color": { "type": "string" },
+        "nodes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Node" }
+        }
+      }
+    },
+    "NodeStyle": {
+      "type": "object",
+      "properties": {
+        "fill": { "type": "string" },
+        "fillType": { "type": "string", "enum": ["none", "solid", "linear-gradient", "radial-gradient", "image"] },
+        "stroke": { "type": "string" },
+        "strokeWidth": { "type": "number", "minimum": 0 },
+        "strokeDash": { "type": "string", "enum": ["solid", "dashed", "dotted"] },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "cornerRadius": { "type": "number", "minimum": 0 },
+        "shadow": { "type": "boolean" }
+      }
+    },
+    "TextStyle": {
+      "type": "object",
+      "properties": {
+        "content": { "type": "string" },
+        "fontFamily": { "type": "string" },
+        "fontSize": { "type": "number", "exclusiveMinimum": 0 },
+        "fontWeight": { "type": "string", "enum": ["normal", "bold"] },
+        "fontStyle": { "type": "string", "enum": ["normal", "italic"] },
+        "textDecoration": { "type": "string", "enum": ["none", "underline", "line-through"] },
+        "color": { "type": "string" },
+        "alignH": { "type": "string", "enum": ["left", "center", "right"] },
+        "alignV": { "type": "string", "enum": ["top", "middle", "bottom"] },
+        "rotateWithShape": { "type": "boolean" }
+      }
+    },
+    "Port": {
+      "type": "object",
+      "required": ["id", "nx", "ny", "direction"],
+      "properties": {
+        "id": { "type": "string" },
+        "nx": { "type": "number", "minimum": 0, "maximum": 1 },
+        "ny": { "type": "number", "minimum": 0, "maximum": 1 },
+        "direction": { "type": "string", "enum": ["N", "E", "S", "W", "any"] },
+        "maxConnections": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "ConnectorEndpoint": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "shapeId", "portId"],
+          "properties": {
+            "kind": { "const": "port" },
+            "shapeId": { "type": "string" },
+            "portId": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "shapeId"],
+          "properties": {
+            "kind": { "const": "floating" },
+            "shapeId": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "point"],
+          "properties": {
+            "kind": { "const": "free" },
+            "point": { "$ref": "#/$defs/Point" }
+          }
+        }
+      ]
+    },
+    "Node": {
+      "oneOf": [
+        { "$ref": "#/$defs/ShapeNode" },
+        { "$ref": "#/$defs/ConnectorNode" },
+        { "$ref": "#/$defs/GroupNode" },
+        { "$ref": "#/$defs/ContainerNode" }
+      ]
+    },
+    "ShapeNode": {
+      "type": "object",
+      "required": ["id", "kind", "shapeType", "x", "y", "w", "h", "rotation", "style", "ports"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "const": "shape" },
+        "shapeType": { "type": "string" },
+        "parentId": { "type": ["string", "null"] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "w": { "type": "number", "minimum": 1 },
+        "h": { "type": "number", "minimum": 1 },
+        "rotation": { "type": "number" },
+        "flipX": { "type": "boolean" },
+        "flipY": { "type": "boolean" },
+        "aspectLocked": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "style": { "$ref": "#/$defs/NodeStyle" },
+        "text": { "$ref": "#/$defs/TextStyle" },
+        "ports": { "type": "array", "items": { "$ref": "#/$defs/Port" } },
+        "tooltip": { "type": "string" },
+        "hyperlink": { "type": "string" },
+        "pageLinkId": { "type": ["string", "null"] },
+        "altText": { "type": "string" },
+        "data": { "type": "object" }
+      }
+    },
+    "ConnectorNode": {
+      "type": "object",
+      "required": ["id", "kind", "from", "to", "routing", "waypoints", "style", "arrowStart", "arrowEnd"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "const": "connector" },
+        "parentId": { "type": ["string", "null"] },
+        "from": { "$ref": "#/$defs/ConnectorEndpoint" },
+        "to": { "$ref": "#/$defs/ConnectorEndpoint" },
+        "routing": { "type": "string", "enum": ["straight", "orthogonal", "curved", "free"] },
+        "waypoints": { "type": "array", "items": { "$ref": "#/$defs/Point" } },
+        "jumpStyle": { "type": "string", "enum": ["none", "arc", "gap"], "default": "arc" },
+        "style": { "$ref": "#/$defs/NodeStyle" },
+        "arrowStart": { "type": "string" },
+        "arrowEnd": { "type": "string" },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "text", "t"],
+            "properties": {
+              "id": { "type": "string" },
+              "text": { "type": "string" },
+              "t": { "type": "number", "minimum": 0, "maximum": 1 },
+              "background": { "type": "boolean" }
+            }
+          }
+        },
+        "locked": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "altText": { "type": "string" },
+        "data": { "type": "object" }
+      }
+    },
+    "GroupNode": {
+      "type": "object",
+      "required": ["id", "kind", "childIds"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "const": "group" },
+        "parentId": { "type": ["string", "null"] },
+        "childIds": { "type": "array", "items": { "type": "string" } },
+        "locked": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "altText": { "type": "string" }
+      }
+    },
+    "ContainerNode": {
+      "type": "object",
+      "required": ["id", "kind", "containerType", "x", "y", "w", "h", "style"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "const": "container" },
+        "containerType": {
+          "type": "string",
+          "enum": ["frame", "uml-package", "uml-boundary", "uml-fragment", "network-subnet", "swimlane"]
+        },
+        "parentId": { "type": ["string", "null"] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "w": { "type": "number", "minimum": 1 },
+        "h": { "type": "number", "minimum": 1 },
+        "title": { "type": "string" },
+        "collapsed": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "style": { "$ref": "#/$defs/NodeStyle" },
+        "altText": { "type": "string" },
+        "data": { "type": "object" }
+      }
+    }
+  }
+}
