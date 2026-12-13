@@ -45,16 +45,27 @@ describe('Phase 12 Gate — Desktop .exe / Multi-OS Packaging Readiness', () => 
     expect(icns.subarray(0, 4).toString('ascii')).toBe('icns');
     expect(icns.readUInt32BE(4)).toBe(icns.byteLength);
 
-    // Vector source SVG & public web favicon SVG
+    // Vector source SVG & public web logo/favicon assets
     const svg = fs.readFileSync(path.join(ICONS_DIR, 'icon.svg'), 'utf8');
     expect(svg).toContain('<svg');
     expect(fs.existsSync(path.join(ROOT, 'public/icon.svg'))).toBe(true);
+    expect(readPngDimensions(path.join(ROOT, 'public/nodo-logo.png'))).toEqual({
+      width: 256,
+      height: 256,
+    });
+    expect(readPngDimensions(path.join(ROOT, 'public/favicon.png'))).toEqual({
+      width: 64,
+      height: 64,
+    });
   });
 
   it('registers all bundle icons in src-tauri/tauri.conf.json and configures NSIS/MSI/DMG/AppImage/deb targets', () => {
     const tauriConf = JSON.parse(
       fs.readFileSync(path.join(ROOT, 'src-tauri/tauri.conf.json'), 'utf8')
     );
+
+    expect(tauriConf.productName).toBe('Nodo');
+    expect(tauriConf.identifier).toBe('app.nodo.desktop');
 
     const icons: string[] = tauriConf.bundle?.icon ?? [];
     expect(icons).toEqual(

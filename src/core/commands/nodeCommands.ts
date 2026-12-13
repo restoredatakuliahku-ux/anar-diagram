@@ -88,6 +88,41 @@ function collectEditableShapes(
   return shapes;
 }
 
+function collectMovedConnectorIds(
+  doc: FlowForgeDocument,
+  expandedTargetIds: Set<string>,
+  movedShapeIds: Set<string>
+): Set<string> {
+  const pageIndex = getActivePageIndex(doc);
+  const page = doc.pages[pageIndex];
+  const out = new Set<string>();
+  if (!page) return out;
+
+  for (let li = 0; li < page.layers.length; li++) {
+    const layer = page.layers[li];
+    if (layer.locked) continue;
+    for (let ni = 0; ni < layer.nodes.length; ni++) {
+      const node = layer.nodes[ni];
+      if (node.kind !== 'connector' || node.locked) continue;
+      const explicit = expandedTargetIds.has(node.id);
+      const fromMoved =
+        node.from.kind === 'free' ? explicit : movedShapeIds.has(node.from.shapeId);
+      const toMoved =
+        node.to.kind === 'free' ? explicit : movedShapeIds.has(node.to.shapeId);
+      if (fromMoved && toMoved) {
+        const hasMovableCoords =
+          node.waypoints.length > 0 ||
+          node.from.kind === 'free' ||
+          node.to.kind === 'free';
+        if (hasMovableCoords) {
+          out.add(node.id);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export function createMoveNodesCommand(
   nodeIds: string[],
   dx: number,
@@ -102,9 +137,47 @@ export function createMoveNodesCommand(
     apply(draft, baseDoc) {
       if (dx === 0 && dy === 0) return;
       const shapes = collectEditableShapes(draft, baseDoc, idSet);
+      const movedShapeIds = new Set<string>();
       for (let i = 0; i < shapes.length; i++) {
         shapes[i].x += dx;
         shapes[i].y += dy;
+        movedShapeIds.add(shapes[i].id);
+      }
+
+      // Rigidly translate manual waypoints & free endpoints of connectors moving with the group/selection
+      const page = getDraftActivePage(draft);
+      if (!page) return;
+      const expanded = new Set<string>(idSet);
+      for (const layer of page.layers) {
+        for (const node of layer.nodes) {
+          if (node.kind === 'group' && (expanded.has(node.id) || node.childIds.some((c) => expanded.has(c)))) {
+            for (const cid of node.childIds) expanded.add(cid);
+          }
+        }
+      }
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        for (const node of layer.nodes) {
+          if (node.kind !== 'connector' || node.locked) continue;
+          const explicit = expanded.has(node.id);
+          const fromMoved =
+            node.from.kind === 'free' ? explicit : movedShapeIds.has(node.from.shapeId);
+          const toMoved =
+            node.to.kind === 'free' ? explicit : movedShapeIds.has(node.to.shapeId);
+          if (!fromMoved || !toMoved) continue;
+          if (node.from.kind === 'free') {
+            node.from.point.x += dx;
+            node.from.point.y += dy;
+          }
+          if (node.to.kind === 'free') {
+            node.to.point.x += dx;
+            node.to.point.y += dy;
+          }
+          for (let wi = 0; wi < node.waypoints.length; wi++) {
+            node.waypoints[wi].x += dx;
+            node.waypoints[wi].y += dy;
+          }
+        }
       }
     },
     executeFast(baseDoc, nowIso): FastCommandResult | null {
@@ -112,12 +185,21 @@ export function createMoveNodesCommand(
       const locations = locateEditableShapes(baseDoc, idSet);
       if (locations.length === 0) return null;
 
+      // Fall back to Immer `apply` when any moving connector has manual waypoints or free endpoints
+      const pageIndex = locations[0].pageIndex;
+      const origPage = baseDoc.pages[pageIndex];
+      const movedShapeIds = new Set<string>();
+      for (let i = 0; i < locations.length; i++) {
+        const loc = locations[i];
+        movedShapeIds.add(origPage.layers[loc.layerIndex].nodes[loc.nodeIndex].id);
+      }
+      const movedConnectors = collectMovedConnectorIds(baseDoc, idSet, movedShapeIds);
+      if (movedConnectors.size > 0) return null;
+
       const patches: Patch[] = [];
       const inversePatches: Patch[] = [];
 
-      const pageIndex = locations[0].pageIndex;
       const pages = baseDoc.pages.slice();
-      const origPage = baseDoc.pages[pageIndex];
       const layers = origPage.layers.slice();
       const clonedLayerNodes = new Map<number, DiagramNode[]>();
 
@@ -440,12 +522,52 @@ export function createGroupNodesCommand(
     apply(draft) {
       const page = getDraftActivePage(draft);
       if (!page || uniqueIds.length < 2) return;
-      const layer = page.layers[0];
-      if (!layer || layer.locked) return;
 
-      const existingIds = new Set(layer.nodes.map((n) => n.id));
-      const validChildren = uniqueIds.filter((id) => existingIds.has(id));
-      if (validChildren.length < 2) return;
+      // Support grouping unlocked nodes across any unlocked layer
+      const validSet = new Set<string>();
+      const shapeSet = new Set<string>();
+      let targetLayer: Draft<Page>['layers'][number] | undefined;
+
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        for (const n of layer.nodes) {
+          if (n.kind === 'group' || n.locked) continue;
+          if (uniqueIds.includes(n.id)) {
+            validSet.add(n.id);
+            if (n.kind === 'shape') shapeSet.add(n.id);
+            if (!targetLayer) targetLayer = layer;
+          }
+        }
+      }
+      if (!targetLayer || validSet.size < 2) return;
+
+      // Automatically include unlocked internal connectors whose both ends are inside the group
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        for (const n of layer.nodes) {
+          if (n.kind !== 'connector' || n.locked) continue;
+          const fromIn = n.from.kind !== 'free' && shapeSet.has(n.from.shapeId);
+          const toIn = n.to.kind !== 'free' && shapeSet.has(n.to.shapeId);
+          if (fromIn && toIn) {
+            validSet.add(n.id);
+          }
+        }
+      }
+
+      const validChildren = Array.from(validSet);
+
+      // Avoid creating an identical duplicate group
+      for (const layer of page.layers) {
+        for (const n of layer.nodes) {
+          if (
+            n.kind === 'group' &&
+            n.childIds.length === validChildren.length &&
+            n.childIds.every((cid) => validSet.has(cid))
+          ) {
+            return;
+          }
+        }
+      }
 
       const group: GroupNode = {
         id: groupId,
@@ -453,7 +575,7 @@ export function createGroupNodesCommand(
         parentId: null,
         childIds: validChildren,
       };
-      layer.nodes.push(group);
+      targetLayer.nodes.push(group);
     },
   };
 }

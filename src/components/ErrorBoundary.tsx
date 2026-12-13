@@ -34,7 +34,7 @@ export class ErrorBoundary extends React.Component<
     try {
       const doc = useDocumentStore.getState().document;
       const bytes = packFfdArchive(doc);
-      downloadBytes(bytes, `flowforge-emergency-backup.ffd`, 'application/zip');
+      downloadBytes(bytes, `nodo-emergency-backup.ffd`, 'application/zip');
     } catch {
       // ignore
     }
@@ -57,7 +57,7 @@ export class ErrorBoundary extends React.Component<
             <h1 className="text-base font-semibold">Terjadi Kesalahan Tampilan</h1>
           </div>
           <p className="text-xs leading-relaxed text-muted">
-            FlowForge menangkap error tak terduga agar pekerjaan Anda tetap aman. Anda dapat mengunduh cadangan darurat <code>.ffd</code> lalu memulihkan tampilan.
+            Nodo menangkap error tak terduga agar pekerjaan Anda tetap aman. Anda dapat mengunduh cadangan darurat <code>.ffd</code> lalu memulihkan tampilan.
           </p>
           <pre className="max-h-24 overflow-auto rounded-control bg-app p-2 font-mono text-[11px] text-muted">
             {this.state.errorMessage}

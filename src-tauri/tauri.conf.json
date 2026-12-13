@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "FlowForge",
-  "version": "1.1.0",
-  "identifier": "app.flowforge.desktop",
+  "productName": "Nodo",
+  "version": "1.2.0",
+  "identifier": "app.nodo.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "FlowForge",
+        "title": "Nodo",
         "width": 1280,
         "height": 800,
         "minWidth": 760,
@@ -36,14 +36,14 @@
       "icons/icon.ico"
     ],
     "category": "Productivity",
-    "shortDescription": "Offline-first desktop diagramming application",
-    "longDescription": "FlowForge is a lightweight, fast, offline-first desktop diagramming app for Flowcharts, UML, ERD, Network Topologies, and Architecture diagrams.",
+    "shortDescription": "Nodo — Offline-first desktop diagramming application",
+    "longDescription": "Nodo is a lightweight, fast, offline-first desktop diagramming app for Flowcharts, UML, ERD, Network Topologies, and Architecture diagrams.",
     "createUpdaterArtifacts": true,
     "fileAssociations": [
       {
         "ext": ["ffd"],
-        "name": "FlowForge Diagram",
-        "description": "FlowForge Diagram Document",
+        "name": "Nodo Diagram",
+        "description": "Nodo Diagram Document",
         "role": "Editor"
       }
     ]

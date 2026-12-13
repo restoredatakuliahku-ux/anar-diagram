@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
   --bg-app: #f7f8fa;
   --bg-panel: #ffffff;
   --bg-canvas: #eef0f4;
@@ -17,6 +18,9 @@
   --warning: #f59e0b;
   --danger: #dc2626;
   --guide: #f0447c;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #cfd5df;
+  --scrollbar-thumb-hover: #9aa3b2;
 
   /* Diagram default palette */
   --diagram-indigo: #4f46e5;
@@ -34,6 +38,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --bg-app: #14161a;
   --bg-panel: #1c1f24;
   --bg-canvas: #101216;
@@ -48,6 +53,37 @@
   --warning: #fbbf24;
   --danger: #f87171;
   --guide: #ff6b9d;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #323742;
+  --scrollbar-thumb-hover: #4b5263;
+}
+
+/* Minimalist Light & Dark mode scrollbars (Library, Inspector, Modals) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,4 +1,4 @@
-name: Release FlowForge v1.x
+name: Release Nodo v1.x
 
 on:
   push:
@@ -80,8 +80,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
-          releaseName: 'FlowForge v__VERSION__'
-          releaseBody: 'FlowForge desktop release for Windows (EXE/NSIS & MSI), macOS (Universal DMG), and Linux (AppImage/deb).'
+          releaseName: 'Nodo v__VERSION__'
+          releaseBody: 'Nodo desktop release for Windows (EXE/NSIS & MSI), macOS (Universal DMG), and Linux (AppImage/deb).'
           releaseDraft: true
           prerelease: false
           args: ${{ steps.tauri_cfg.outputs.args }}

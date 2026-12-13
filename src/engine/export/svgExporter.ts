@@ -11,7 +11,11 @@ import { buildShapePathIR } from '@/engine/shapes/shapeRegistry';
 import { getShapeAABB, mergeRects } from '@/engine/geometry/geometry';
 import { resolveConnectorGeometry, getPointAtRatio } from '@/engine/connectors/connectorGeometry';
 import { deriveGradientEndColor } from '@/engine/styling/stylePresets';
-import { estimateTextWidth, layoutWrappedText } from '@/engine/text/textLayout';
+import {
+  layoutWrappedText,
+  measureTextWidthExact,
+  normalizeFontFamily,
+} from '@/engine/text/textLayout';
 import { formatUmlMember, getUmlClassData } from '@/engine/domains/umlClass';
 import { getErdEntityData } from '@/engine/domains/erd';
 import { computeSequenceActivations, isSequenceLifeline, LIFELINE_HEAD_HEIGHT } from '@/engine/domains/umlSequence';
@@ -403,7 +407,7 @@ export function exportPageToSvg(
       });
     } else if (s.text?.content) {
       const fontSize = s.text.fontSize ?? 13;
-      const fontFamily = s.text.fontFamily ?? 'Inter, sans-serif';
+      const fontFamily = normalizeFontFamily(s.text.fontFamily, Boolean(doc.theme.sketchMode));
       const fontWeight = s.text.fontWeight === 'bold' ? '700' : '400';
       const fontStyle = s.text.fontStyle ?? 'normal';
       const fillTxt = s.text.color ?? '#1B1F27';
@@ -421,17 +425,30 @@ export function exportPageToSvg(
           `<text x="0" y="${-hh + LIFELINE_HEAD_HEIGHT / 2 + 4}" text-anchor="middle" font-family="${escapeXml(fontFamily)}" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fillTxt}">${escapeXml(s.text.content)}</text>`
         );
       } else {
-        const layout = layoutWrappedText(s.text.content, Math.max(20, s.w - 20), s.text, (str) =>
-          estimateTextWidth(str, fontSize, fontWeight === '700')
+        const padX = 10;
+        const padY = 8;
+        const maxW = Math.max(16, s.w - padX * 2);
+        const layout = layoutWrappedText(s.text.content, maxW, s.text, (str) =>
+          measureTextWidthExact(str, s.text, Boolean(doc.theme.sketchMode))
         );
         const alignH = s.text.alignH ?? 'center';
+        const alignV = s.text.alignV ?? 'middle';
         const anchor = alignH === 'left' ? 'start' : alignH === 'right' ? 'end' : 'middle';
-        const xPos = alignH === 'left' ? -hw + 10 : alignH === 'right' ? hw - 10 : 0;
-        const startY = -layout.totalHeight / 2 + layout.lineHeight * 0.72;
+        const xPos = alignH === 'left' ? -hw + padX : alignH === 'right' ? hw - padX : 0;
+
+        let firstCenterY: number;
+        if (alignV === 'top') {
+          firstCenterY = -hh + padY + layout.lineHeight / 2;
+        } else if (alignV === 'bottom') {
+          firstCenterY = hh - padY - layout.totalHeight + layout.lineHeight / 2;
+        } else {
+          firstCenterY = -layout.totalHeight / 2 + layout.lineHeight / 2;
+        }
+
         const tspans = layout.lines
           .map(
             (ln, idx) =>
-              `<tspan x="${xPos}" y="${(startY + idx * layout.lineHeight).toFixed(1)}">${escapeXml(ln.text)}</tspan>`
+              `<tspan x="${xPos}" y="${(firstCenterY + idx * layout.lineHeight).toFixed(1)}" dominant-baseline="central">${escapeXml(ln.text)}</tspan>`
           )
           .join('');
         inner.push(
@@ -498,7 +515,11 @@ export function exportPageToSvg(
         const pos = getPointAtRatio(pts, lbl.t);
         const lines = lbl.text.replace(/\r\n/g, '\n').split('\n');
         const lineH = 16;
-        const maxW = Math.max(...lines.map((l) => estimateTextWidth(l, 12, false)));
+        const maxW = Math.max(
+          ...lines.map((l) =>
+            measureTextWidthExact(l, { fontSize: 12, fontFamily: 'Inter' })
+          )
+        );
         const pillW = maxW + 12;
         const pillH = lines.length * lineH + 6;
         if (lbl.background !== false) {

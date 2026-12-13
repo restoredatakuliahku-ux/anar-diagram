@@ -1,6 +1,6 @@
-# FlowForge v1.0 User Guide
+# Nodo v1.1 User Guide
 
-FlowForge is a fast, lightweight, **100% offline-first** desktop diagramming application for Windows 10+, macOS 12+, and Ubuntu 22.04+.
+Nodo is a fast, lightweight, **100% offline-first** desktop diagramming application for Windows 10+, macOS 12+, and Ubuntu 22.04+.
 
 ## 1. Quick Start (< 3 Minutes)
 1. **Pick a Template or Blank Canvas:** Click the **Home** icon in the title bar to open the *Welcome Screen* featuring 10 starter templates (Flowchart, Business Swimlane, ERD, UML Class, UML Sequence, Network Topology, Cloud VPC, Org Chart, Mind Map, and Kanban).

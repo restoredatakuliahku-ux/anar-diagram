@@ -1,7 +1,7 @@
 {
   "app": {
-    "name": "FlowForge",
-    "phaseBadge": "v1.1.0"
+    "name": "Nodo",
+    "phaseBadge": "v1.2.0"
   },
   "toolbar": {
     "select": "Select (V)",

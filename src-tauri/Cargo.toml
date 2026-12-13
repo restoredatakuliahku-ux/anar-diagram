@@ -1,8 +1,8 @@
 [package]
 name = "flowforge"
-version = "1.1.0"
-description = "FlowForge — Offline-first cross-platform desktop diagramming application"
-authors = ["FlowForge Team"]
+version = "1.2.0"
+description = "Nodo — Offline-first cross-platform desktop diagramming application"
+authors = ["Nodo Team"]
 license = "MIT"
 edition = "2021"
 

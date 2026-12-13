@@ -328,7 +328,7 @@ export function createBlankDocument(title = 'Untitled Diagram'): FlowForgeDocume
     meta: {
       createdAt: now,
       updatedAt: now,
-      appVersion: '1.1.0',
+      appVersion: '1.2.0',
     },
   };
 }

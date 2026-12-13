@@ -213,6 +213,32 @@ function nextNodeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${idCounter++}`;
 }
 
+const LEFT_SIDEBAR_DEFAULT = 240;
+const LEFT_SIDEBAR_MIN = 200;
+const LEFT_SIDEBAR_MAX = 420;
+const RIGHT_SIDEBAR_DEFAULT = 280;
+const RIGHT_SIDEBAR_MIN = 240;
+const RIGHT_SIDEBAR_MAX = 420;
+const LEFT_WIDTH_STORAGE_KEY = 'flowforge_left_sidebar_w_v1';
+const RIGHT_WIDTH_STORAGE_KEY = 'flowforge_right_sidebar_w_v1';
+
+function readStoredSidebarWidth(
+  key: string,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return fallback;
+    return clamp(Math.round(parsed), min, max);
+  } catch {
+    return fallback;
+  }
+}
+
 export const EditorShell: React.FC = () => {
   const { t, i18n } = useTranslation();
 
@@ -257,6 +283,23 @@ export const EditorShell: React.FC = () => {
   const [leftTab, setLeftTab] = useState<'library' | 'layers' | 'pages'>('library');
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  const [leftWidth, setLeftWidth] = useState<number>(() =>
+    readStoredSidebarWidth(
+      LEFT_WIDTH_STORAGE_KEY,
+      LEFT_SIDEBAR_DEFAULT,
+      LEFT_SIDEBAR_MIN,
+      LEFT_SIDEBAR_MAX
+    )
+  );
+  const [rightWidth, setRightWidth] = useState<number>(() =>
+    readStoredSidebarWidth(
+      RIGHT_WIDTH_STORAGE_KEY,
+      RIGHT_SIDEBAR_DEFAULT,
+      RIGHT_SIDEBAR_MIN,
+      RIGHT_SIDEBAR_MAX
+    )
+  );
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [welcomeOpen, setWelcomeOpen] = useState(false);
@@ -331,6 +374,38 @@ export const EditorShell: React.FC = () => {
       : null;
   const anySelectedLocked = selectedShapes.some((s) => s.locked);
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const hasGroupedSelection = useMemo(
+    () => scene.groups.some((g) => g.childIds.some((cid) => selectedSet.has(cid))),
+    [scene.groups, selectedSet]
+  );
+  const isSingleExactGroup = useMemo(
+    () =>
+      scene.groups.some(
+        (g) =>
+          g.childIds.length > 0 &&
+          g.childIds.every((cid) => selectedSet.has(cid)) &&
+          selectedShapes.every((s) => g.childIds.includes(s.id))
+      ),
+    [scene.groups, selectedSet, selectedShapes]
+  );
+  const canGroup = selectedIds.length >= 2 && !isSingleExactGroup;
+
+  const handleGroup = useCallback(() => {
+    if (!canGroup) {
+      if (isSingleExactGroup) showToast('Objek sudah berada dalam 1 grup');
+      return;
+    }
+    dispatch(createGroupNodesCommand(selectedIds, nextNodeId('grp')));
+    showToast(`${selectedIds.length} objek digrup (Ctrl+Shift+G untuk pisah)`);
+  }, [canGroup, isSingleExactGroup, dispatch, selectedIds, showToast]);
+
+  const handleUngroup = useCallback(() => {
+    if (!hasGroupedSelection) return;
+    dispatch(createUngroupNodesCommand(selectedIds));
+    showToast('Grup dipisahkan');
+  }, [hasGroupedSelection, dispatch, selectedIds, showToast]);
+
   const lastUndoLabel = history.past[history.past.length - 1]?.label;
   const nextRedoLabel = history.future[history.future.length - 1]?.label;
   const undoTooltip = lastUndoLabel
@@ -383,6 +458,66 @@ export const EditorShell: React.FC = () => {
     [pageNameDraft, doc.pages, dispatch]
   );
 
+  const startSidebarResize = useCallback(
+    (side: 'left' | 'right', e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = side === 'left' ? leftWidth : rightWidth;
+      const min = side === 'left' ? LEFT_SIDEBAR_MIN : RIGHT_SIDEBAR_MIN;
+      const max = side === 'left' ? LEFT_SIDEBAR_MAX : RIGHT_SIDEBAR_MAX;
+      let latestW = startW;
+
+      setResizingSide(side);
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: PointerEvent) => {
+        const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX;
+        latestW = clamp(Math.round(startW + delta), min, max);
+        if (side === 'left') setLeftWidth(latestW);
+        else setRightWidth(latestW);
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        setResizingSide(null);
+        try {
+          window.localStorage.setItem(
+            side === 'left' ? LEFT_WIDTH_STORAGE_KEY : RIGHT_WIDTH_STORAGE_KEY,
+            String(latestW)
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [leftWidth, rightWidth]
+  );
+
+  const resetSidebarWidth = useCallback((side: 'left' | 'right') => {
+    const def = side === 'left' ? LEFT_SIDEBAR_DEFAULT : RIGHT_SIDEBAR_DEFAULT;
+    if (side === 'left') setLeftWidth(def);
+    else setRightWidth(def);
+    try {
+      window.localStorage.setItem(
+        side === 'left' ? LEFT_WIDTH_STORAGE_KEY : RIGHT_WIDTH_STORAGE_KEY,
+        String(def)
+      );
+    } catch {
+      // ignore
+    }
+  }, []);
+
   // Sync system dark preference & root dark class + UI Scale (100%-150%)
   useEffect(() => {
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -414,83 +549,6 @@ export const EditorShell: React.FC = () => {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-
-  // Seed initial starter flowchart once on truly empty initial document (StrictMode-safe & clean dirty=false)
-  useEffect(() => {
-    const liveDoc = useDocumentStore.getState().document;
-    const firstLayer = liveDoc.pages[0]?.layers[0];
-    if (!firstLayer || firstLayer.nodes.length > 0 || liveDoc.pages.length > 1) return;
-
-    const s1 = createShapeNodeFromDefinition('terminator', 'start-1', 160, 160);
-    s1.text = { ...s1.text, content: 'Start' };
-    const s2 = createShapeNodeFromDefinition('decision', 'decision-1', 390, 160);
-    s2.text = { ...s2.text, content: 'Valid?' };
-    const s3 = createShapeNodeFromDefinition('process', 'process-1', 630, 160);
-    s3.text = { ...s3.text, content: 'Process' };
-    const s4 = createShapeNodeFromDefinition('database', 'db-1', 390, 340);
-    s4.text = { ...s4.text, content: 'Log DB' };
-
-    const starterNodes = [
-      s1,
-      s2,
-      s3,
-      s4,
-      {
-        id: 'conn-1',
-        kind: 'connector' as const,
-        from: { kind: 'port' as const, shapeId: 'start-1', portId: 'e' },
-        to: { kind: 'port' as const, shapeId: 'decision-1', portId: 'w' },
-        routing: 'orthogonal' as const,
-        waypoints: [],
-        jumpStyle: 'arc' as const,
-        style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'solid' as const },
-        arrowStart: 'none',
-        arrowEnd: 'arrow',
-        labels: [],
-      },
-      {
-        id: 'conn-2',
-        kind: 'connector' as const,
-        from: { kind: 'port' as const, shapeId: 'decision-1', portId: 'e' },
-        to: { kind: 'port' as const, shapeId: 'process-1', portId: 'w' },
-        routing: 'orthogonal' as const,
-        waypoints: [],
-        jumpStyle: 'arc' as const,
-        style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'solid' as const },
-        arrowStart: 'none',
-        arrowEnd: 'arrow',
-        labels: [{ id: 'l-ya', text: 'Ya', t: 0.5, background: true }],
-      },
-      {
-        id: 'conn-3',
-        kind: 'connector' as const,
-        from: { kind: 'port' as const, shapeId: 'decision-1', portId: 's' },
-        to: { kind: 'port' as const, shapeId: 'db-1', portId: 'n' },
-        routing: 'orthogonal' as const,
-        waypoints: [],
-        jumpStyle: 'arc' as const,
-        style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'dashed' as const },
-        arrowStart: 'none',
-        arrowEnd: 'arrow',
-        labels: [{ id: 'l-tidak', text: 'Tidak', t: 0.5, background: true }],
-      },
-    ];
-
-    const seeded: FlowForgeDocument = {
-      ...liveDoc,
-      pages: liveDoc.pages.map((pg, pi) =>
-        pi !== 0
-          ? pg
-          : {
-              ...pg,
-              layers: pg.layers.map((ly, li) =>
-                li !== 0 ? ly : { ...ly, nodes: starterNodes }
-              ),
-            }
-      ),
-    };
-    replaceDocument(seeded);
-  }, [replaceDocument]);
 
   const handleInsertShapeAtCenter = useCallback(
     (shapeType: string) => {
@@ -1023,6 +1081,8 @@ export const EditorShell: React.FC = () => {
       { id: 'act-history', group: 'action', label: 'Open Version Snapshots', onSelect: () => setHistoryOpen(true) },
       { id: 'act-undo', group: 'action', label: 'Undo', shortcut: 'Ctrl+Z', onSelect: undo },
       { id: 'act-redo', group: 'action', label: 'Redo', shortcut: 'Ctrl+Y', onSelect: redo },
+      { id: 'act-group', group: 'action', label: 'Group Selected Objects', shortcut: 'Ctrl+G', onSelect: handleGroup },
+      { id: 'act-ungroup', group: 'action', label: 'Ungroup Selected Objects', shortcut: 'Ctrl+Shift+G', onSelect: handleUngroup },
       { id: 'act-fit', group: 'action', label: 'Fit to Page', shortcut: 'Ctrl+0', onSelect: handleFitPage },
       { id: 'act-find', group: 'action', label: 'Find & Replace Text', shortcut: 'Ctrl+F', onSelect: () => setFindOpen(true) },
       {
@@ -1072,6 +1132,8 @@ export const EditorShell: React.FC = () => {
     i18n.language,
     undo,
     redo,
+    handleGroup,
+    handleUngroup,
     handleFitPage,
     dispatch,
     clearSelection,
@@ -1174,11 +1236,10 @@ export const EditorShell: React.FC = () => {
         handleDuplicate();
         return;
       }
-      if (mod && key === 'g') {
+      if (mod && (key === 'g' || e.code === 'KeyG')) {
         e.preventDefault();
-        if (e.shiftKey) dispatch(createUngroupNodesCommand(selectedIds));
-        else if (selectedIds.length >= 2)
-          dispatch(createGroupNodesCommand(selectedIds, nextNodeId('grp')));
+        if (e.shiftKey) handleUngroup();
+        else handleGroup();
         return;
       }
       if (mod && (e.key === '=' || e.key === '+')) {
@@ -1302,6 +1363,8 @@ export const EditorShell: React.FC = () => {
     handleDelete,
     handlePaste,
     handleDuplicate,
+    handleGroup,
+    handleUngroup,
     dispatch,
     selectedIds,
     handleZoomBy,
@@ -1404,9 +1467,18 @@ export const EditorShell: React.FC = () => {
             <PanelLeft className="h-4 w-4" />
           </button>
 
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control bg-primary text-[11px] font-bold tracking-tight text-white">
-            FF
+          <div className="flex shrink-0 items-center gap-1.5" title={t('app.name')}>
+            <img
+              src="/nodo-logo.png"
+              alt="Nodo"
+              className="h-6 w-6 shrink-0 rounded-control object-contain"
+            />
+            <span className="hidden text-xs font-bold tracking-tight text-ink sm:inline">
+              {t('app.name')}
+            </span>
           </div>
+
+          <div className="hidden h-4 w-px shrink-0 bg-border sm:block" />
 
           {editingDocTitle ? (
             <input
@@ -1787,8 +1859,8 @@ export const EditorShell: React.FC = () => {
         <button
           type="button"
           title={`${t('toolbar.group')} (Ctrl+G)`}
-          onClick={() => dispatch(createGroupNodesCommand(selectedIds, nextNodeId('grp')))}
-          disabled={selectedShapes.length < 2}
+          onClick={handleGroup}
+          disabled={!canGroup}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
           <Group className="h-3.5 w-3.5" />
@@ -1796,9 +1868,11 @@ export const EditorShell: React.FC = () => {
         <button
           type="button"
           title={`${t('toolbar.ungroup')} (Ctrl+Shift+G)`}
-          onClick={() => dispatch(createUngroupNodesCommand(selectedIds))}
-          disabled={selectedIds.length === 0}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
+          onClick={handleUngroup}
+          disabled={!hasGroupedSelection}
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-control transition-colors hover:bg-app disabled:opacity-30 ${
+            hasGroupedSelection ? 'bg-primary-soft text-primary' : 'text-ink'
+          }`}
         >
           <Ungroup className="h-3.5 w-3.5" />
         </button>
@@ -2039,7 +2113,10 @@ export const EditorShell: React.FC = () => {
       {/* Main 3-Pane Workspace (responsive drawers on narrow viewports) */}
       <div className="relative flex min-h-0 flex-1">
         {leftOpen && (
-          <aside className="z-20 flex w-60 shrink-0 flex-col border-r border-border bg-panel p-2.5 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:shadow-dialog">
+          <aside
+            className="relative z-20 flex shrink-0 flex-col border-r border-border bg-panel p-2.5 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:shadow-dialog"
+            style={{ width: leftWidth }}
+          >
             <div className="mb-2.5 grid grid-cols-3 rounded-control bg-app p-0.5 text-[11px]">
               <button
                 type="button"
@@ -2091,6 +2168,27 @@ export const EditorShell: React.FC = () => {
             ) : (
               <PagesManagerPanel doc={doc} />
             )}
+
+            {/* Minimalist Left Sidebar Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Library Sidebar"
+              title="Drag untuk ubah lebar · Double-click untuk reset (240px)"
+              onPointerDown={(e) => startSidebarResize('left', e)}
+              onDoubleClick={() => resetSidebarWidth('left')}
+              className={`group absolute inset-y-0 -right-1 z-30 w-2 cursor-col-resize select-none ${
+                resizingSide === 'left' ? 'bg-primary/25' : ''
+              }`}
+            >
+              <div
+                className={`mx-auto h-full w-0.5 transition-colors ${
+                  resizingSide === 'left'
+                    ? 'bg-primary'
+                    : 'bg-transparent group-hover:bg-primary/70'
+                }`}
+              />
+            </div>
           </aside>
         )}
 
@@ -2110,56 +2208,79 @@ export const EditorShell: React.FC = () => {
           />
         </main>
 
-        {/* Right Panel (280px): 4-Tab Property Inspector + Telemetry */}
+        {/* Right Panel (Resizable): 4-Tab Property Inspector + Telemetry */}
         {rightOpen && (
           <aside
-            className="z-20 flex shrink-0 flex-col overflow-y-auto border-l border-border bg-panel p-3 max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:shadow-dialog"
-            style={{ width: 280 }}
+            className="relative z-20 flex shrink-0 flex-col border-l border-border bg-panel max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:shadow-dialog"
+            style={{ width: rightWidth }}
           >
-            <PropertyInspector
-              doc={doc}
-              activePage={activePage}
-              shapeMap={scene.shapeMap}
-              selectedIds={selectedIds}
-              selectedShapes={selectedShapes}
-              selectedConnector={selectedConnector}
-              selectedContainer={selectedContainer}
-            />
-
-            <div className="my-4 h-px bg-border" />
-
-            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
-              <Activity className="h-3.5 w-3.5 text-primary" />
-              {t('panels.telemetry')}
+            {/* Minimalist Right Inspector Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Inspector Sidebar"
+              title="Drag untuk ubah lebar · Double-click untuk reset (280px)"
+              onPointerDown={(e) => startSidebarResize('right', e)}
+              onDoubleClick={() => resetSidebarWidth('right')}
+              className={`group absolute inset-y-0 -left-1 z-30 w-2 cursor-col-resize select-none ${
+                resizingSide === 'right' ? 'bg-primary/25' : ''
+              }`}
+            >
+              <div
+                className={`mx-auto h-full w-0.5 transition-colors ${
+                  resizingSide === 'right'
+                    ? 'bg-primary'
+                    : 'bg-transparent group-hover:bg-primary/70'
+                }`}
+              />
             </div>
-            <dl className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
-              <div className="rounded-control border border-border p-1.5">
-                <dt className="font-sans text-[10px] text-muted">{t('metrics.frameTime')}</dt>
-                <dd className="font-semibold text-success">
-                  {telemetry.frameTimeMs.toFixed(2)} ms
-                </dd>
+
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
+              <PropertyInspector
+                doc={doc}
+                activePage={activePage}
+                shapeMap={scene.shapeMap}
+                selectedIds={selectedIds}
+                selectedShapes={selectedShapes}
+                selectedConnector={selectedConnector}
+                selectedContainer={selectedContainer}
+              />
+
+              <div className="my-4 h-px bg-border" />
+
+              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
+                <Activity className="h-3.5 w-3.5 text-primary" />
+                {t('panels.telemetry')}
               </div>
-              <div className="rounded-control border border-border p-1.5">
-                <dt className="font-sans text-[10px] text-muted">{t('metrics.workerRoute')}</dt>
-                <dd className="font-semibold">
-                  {telemetry.workerRouteMs === null
-                    ? '—'
-                    : `${telemetry.workerRouteMs.toFixed(1)} ms`}
-                </dd>
-              </div>
-              <div className="rounded-control border border-border p-1.5">
-                <dt className="font-sans text-[10px] text-muted">{t('metrics.visibleNodes')}</dt>
-                <dd className="font-semibold">
-                  {telemetry.visibleShapes}s/{telemetry.visibleConnectors}c
-                </dd>
-              </div>
-              <div className="rounded-control border border-border p-1.5">
-                <dt className="font-sans text-[10px] text-muted">{t('metrics.historyDepth')}</dt>
-                <dd className="font-semibold">
-                  {history.past.length}/{history.maxSteps}
-                </dd>
-              </div>
-            </dl>
+              <dl className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                <div className="rounded-control border border-border p-1.5">
+                  <dt className="font-sans text-[10px] text-muted">{t('metrics.frameTime')}</dt>
+                  <dd className="font-semibold text-success">
+                    {telemetry.frameTimeMs.toFixed(2)} ms
+                  </dd>
+                </div>
+                <div className="rounded-control border border-border p-1.5">
+                  <dt className="font-sans text-[10px] text-muted">{t('metrics.workerRoute')}</dt>
+                  <dd className="font-semibold">
+                    {telemetry.workerRouteMs === null
+                      ? '—'
+                      : `${telemetry.workerRouteMs.toFixed(1)} ms`}
+                  </dd>
+                </div>
+                <div className="rounded-control border border-border p-1.5">
+                  <dt className="font-sans text-[10px] text-muted">{t('metrics.visibleNodes')}</dt>
+                  <dd className="font-semibold">
+                    {telemetry.visibleShapes}s/{telemetry.visibleConnectors}c
+                  </dd>
+                </div>
+                <div className="rounded-control border border-border p-1.5">
+                  <dt className="font-sans text-[10px] text-muted">{t('metrics.historyDepth')}</dt>
+                  <dd className="font-semibold">
+                    {history.past.length}/{history.maxSteps}
+                  </dd>
+                </div>
+              </dl>
+            </div>
           </aside>
         )}
       </div>

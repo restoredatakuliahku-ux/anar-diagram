@@ -1184,11 +1184,34 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return;
       }
 
-      // 6. Check connector hit
+      // 6. Check connector hit (expands to group if connector is grouped)
       const hitConn = hitTestTopConnector(world);
       if (hitConn) {
-        if (e.shiftKey) toggleSelect(hitConn.id);
-        else selectOnly(hitConn.id);
+        if (e.shiftKey) {
+          toggleSelect(hitConn.id);
+        } else {
+          const expanded = expandSelectionWithGroups(doc, [hitConn.id]);
+          if (expanded.length > 1) {
+            setSelection(expanded);
+            const movableShapes = expanded
+              .map((id) => scene.shapeMap.get(id))
+              .filter((s): s is ShapeNode => Boolean(s && !s.locked));
+            const merged = mergeRects(movableShapes.map((s) => getShapeAABB(s)));
+            if (merged) {
+              dragRef.current = {
+                kind: 'move',
+                coalesceKey: `move-${Date.now()}`,
+                startWorld: world,
+                initialBounds: merged,
+                lastAppliedDelta: { x: 0, y: 0 },
+                nodeIds: expanded,
+              };
+              setCursorStyle('move');
+            }
+          } else {
+            selectOnly(hitConn.id);
+          }
+        }
         return;
       }
 
@@ -2236,6 +2259,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 disabled={selectedIds.length < 2}
                 onClick={() => {
                   dispatch(createGroupNodesCommand(selectedIds, genId('grp')));
+                  showToast('Objek digrup (Ctrl+Shift+G untuk pisah)');
                   setContextMenu(null);
                 }}
                 className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left hover:bg-primary-soft disabled:opacity-40"
@@ -2245,9 +2269,14 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               </button>
               <button
                 type="button"
-                disabled={selectedIds.length === 0}
+                disabled={
+                  !scene.groups.some((g) =>
+                    g.childIds.some((cid) => selectedIds.includes(cid))
+                  )
+                }
                 onClick={() => {
                   dispatch(createUngroupNodesCommand(selectedIds));
+                  showToast('Grup dipisahkan');
                   setContextMenu(null);
                 }}
                 className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left hover:bg-primary-soft disabled:opacity-40"

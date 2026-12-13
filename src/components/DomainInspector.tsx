@@ -8,6 +8,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { ContainerNode, ShapeNode } from '@/core/model/types';
+import { BufferedNumberInput } from '@/components/BufferedNumberInput';
 import {
   createUpdateContainerCommand,
   createUpdateErdEntityCommand,
@@ -479,14 +480,13 @@ export const ContainerInspector: React.FC<{ container: ContainerNode }> = ({
                 }}
                 className="h-6 min-w-0 flex-1 rounded border border-border bg-app px-1.5 text-[11px]"
               />
-              <input
-                type="number"
+              <BufferedNumberInput
                 min={64}
                 step={10}
                 value={lane.size}
-                onChange={(e) => {
+                onChange={(size) => {
                   const lanes = [...swimlane.lanes];
-                  lanes[idx] = { ...lanes[idx], size: Math.max(64, Number(e.target.value) || 120) };
+                  lanes[idx] = { ...lanes[idx], size };
                   dispatch(createUpdateSwimlaneCommand(container.id, { ...swimlane, lanes }));
                 }}
                 className="h-6 w-14 rounded border border-border bg-app px-1 font-mono text-[11px]"
@@ -579,30 +579,24 @@ export const ContainerInspector: React.FC<{ container: ContainerNode }> = ({
       <div className="grid grid-cols-2 gap-2">
         <label className="space-y-1">
           <span className="text-muted">W</span>
-          <input
-            type="number"
-            value={Math.round(container.w)}
-            onChange={(e) =>
-              dispatch(
-                createUpdateContainerCommand(container.id, {
-                  w: Number(e.target.value) || container.w,
-                })
-              )
+          <BufferedNumberInput
+            min={80}
+            roundDisplay
+            value={container.w}
+            onChange={(w) =>
+              dispatch(createUpdateContainerCommand(container.id, { w }))
             }
             className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono"
           />
         </label>
         <label className="space-y-1">
           <span className="text-muted">H</span>
-          <input
-            type="number"
-            value={Math.round(container.h)}
-            onChange={(e) =>
-              dispatch(
-                createUpdateContainerCommand(container.id, {
-                  h: Number(e.target.value) || container.h,
-                })
-              )
+          <BufferedNumberInput
+            min={60}
+            roundDisplay
+            value={container.h}
+            onChange={(h) =>
+              dispatch(createUpdateContainerCommand(container.id, { h }))
             }
             className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono"
           />

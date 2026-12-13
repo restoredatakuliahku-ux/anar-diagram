@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CustomShapeRecord, CustomShapeVertex, Point, Port } from '@/core/model/types';
+import { BufferedNumberInput } from '@/components/BufferedNumberInput';
 import {
   buildCustomShapeOutline,
   buildSvgPathFromVertices,
@@ -877,23 +878,21 @@ export const CustomShapeEditorModal: React.FC<CustomShapeEditorModalProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <label className="space-y-1.5">
                 <span className="text-[11px] font-medium text-muted">Lebar (px)</span>
-                <input
-                  type="number"
+                <BufferedNumberInput
                   min={48}
                   max={480}
                   value={defaultW}
-                  onChange={(e) => setDefaultW(Math.max(48, Number(e.target.value) || 120))}
+                  onChange={setDefaultW}
                   className="h-8 w-full rounded-control border border-border bg-app px-2.5 font-mono text-xs"
                 />
               </label>
               <label className="space-y-1.5">
                 <span className="text-[11px] font-medium text-muted">Tinggi (px)</span>
-                <input
-                  type="number"
+                <BufferedNumberInput
                   min={40}
                   max={480}
                   value={defaultH}
-                  onChange={(e) => setDefaultH(Math.max(40, Number(e.target.value) || 96))}
+                  onChange={setDefaultH}
                   className="h-8 w-full rounded-control border border-border bg-app px-2.5 font-mono text-xs"
                 />
               </label>

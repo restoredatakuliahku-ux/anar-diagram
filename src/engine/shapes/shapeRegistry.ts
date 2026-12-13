@@ -1459,7 +1459,7 @@ export const CONTAINER_DEFINITIONS: ContainerDefinition[] = [
     labelEn: 'System Boundary',
     defaultW: 340,
     defaultH: 300,
-    defaultTitle: 'FlowForge System',
+    defaultTitle: 'Nodo System',
     defaultStyle: {
       fill: 'rgba(14, 165, 233, 0.04)',
       fillType: 'solid',

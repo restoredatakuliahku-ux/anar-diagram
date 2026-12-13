@@ -1,6 +1,6 @@
-# Panduan Pengguna FlowForge v1.0
+# Panduan Pengguna Nodo v1.1
 
-FlowForge adalah aplikasi desktop diagram profesional yang cepat, ringan, dan bekerja **100% offline** di Windows 10+, macOS 12+, dan Ubuntu 22.04+.
+Nodo adalah aplikasi desktop diagram profesional yang cepat, ringan, dan bekerja **100% offline** di Windows 10+, macOS 12+, dan Ubuntu 22.04+.
 
 ## 1. Mulai Cepat (< 3 Menit)
 1. **Pilih Template atau Kanvas Kosong:** Klik ikon **Beranda** di pojok kanan atas untuk membuka *Welcome Screen* (tersedia 10 template bawaan: Flowchart, Swimlane, ERD, UML Class, UML Sequence, Topologi Jaringan, Cloud VPC, Org Chart, Mind Map, dan Kanban).
@@ -34,7 +34,7 @@ FlowForge adalah aplikasi desktop diagram profesional yang cepat, ringan, dan be
   - **`Ctrl/Cmd+S` (Save):** saat pertama kali menyimpan project baru, dialog pemilihan lokasi & nama file OS akan muncul. Simpan berikutnya langsung menimpa (*overwrite*) file aktif tanpa *auto-download*.
   - **`Ctrl/Cmd+Shift+S` (Save As):** selalu membuka dialog untuk menyimpan ke lokasi/nama `.ffd` baru.
   - **`Ctrl/Cmd+O` (Open)** atau **Drag-and-Drop file `.ffd` / `.json`** langsung ke jendela aplikasi untuk membuka project.
-- **Autosave & Crash Recovery:** FlowForge menyimpan sesi otomatis setiap **30 detik** ke database lokal. Jika aplikasi tertutup mendadak, banner pemulihan akan muncul saat dibuka kembali.
+- **Autosave & Crash Recovery:** Nodo menyimpan sesi otomatis setiap **30 detik** ke database lokal. Jika aplikasi tertutup mendadak, banner pemulihan akan muncul saat dibuka kembali.
 - **Riwayat Versi Lokal:** Buka menu **`⋯`** di kanan atas → **Riwayat Versi** untuk menyimpan snapshot berlabel dan memulihkan versi kapan saja.
 - **Ekspor (`Ctrl/Cmd+E`):** Ekspor ke **SVG Vektor**, **PNG (1x/2x/4x, transparan)**, **JPG**, **PDF Vektor (1 halaman atau semua halaman)**, **JSON**, serta **Cetak Native (`Ctrl/Cmd+P`)**.
 

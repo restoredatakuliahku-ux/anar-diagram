@@ -11,6 +11,7 @@ import { renderContentLayer } from '@/engine/renderer/multiLayerRenderer';
 import { resolveConnectorGeometry, getPointAtRatio } from '@/engine/connectors/connectorGeometry';
 import { formatUmlMember, getUmlClassData } from '@/engine/domains/umlClass';
 import { getErdEntityData } from '@/engine/domains/erd';
+import { layoutWrappedText } from '@/engine/text/textLayout';
 
 export interface RasterExportOptions {
   format: 'png' | 'jpg';
@@ -111,8 +112,8 @@ export async function exportDocumentToVectorPdf(
   };
 
   const pdf = await PDFDocument.create();
-  pdf.setTitle(doc.title || 'FlowForge Diagram');
-  pdf.setCreator('FlowForge Desktop');
+  pdf.setTitle(doc.title || 'Nodo Diagram');
+  pdf.setCreator('Nodo Desktop');
   if (doc.altText) pdf.setSubject(doc.altText);
 
   const fontRegular = await pdf.embedFont(StandardFonts.Helvetica);
@@ -270,16 +271,43 @@ export async function exportDocumentToVectorPdf(
           rowY += 20;
         }
       } else if (s.text?.content) {
-        const fontSize = Math.min(24, s.text.fontSize ?? 12);
+        const fontSize = Math.max(6, Math.min(120, s.text.fontSize ?? 13));
         const font = s.text.fontWeight === 'bold' ? fontBold : fontRegular;
-        const firstLine = safePdfText(s.text.content.split('\n')[0]);
-        const textW = font.widthOfTextAtSize(firstLine, fontSize);
-        pdfPage.drawText(firstLine, {
-          x: s.x + Math.max(4, (s.w - textW) / 2),
-          y: toPdfY(s.y + s.h / 2) - fontSize / 3,
-          size: fontSize,
-          font,
-          color: toRgb(s.text.color ?? '#1B1F27'),
+        const padX = 10;
+        const padY = 8;
+        const maxW = Math.max(16, s.w - padX * 2);
+        const layout = layoutWrappedText(s.text.content, maxW, s.text, (str) =>
+          font.widthOfTextAtSize(safePdfText(str), fontSize)
+        );
+        const alignH = s.text.alignH ?? 'center';
+        const alignV = s.text.alignV ?? 'middle';
+        let firstCenterY: number;
+        if (alignV === 'top') {
+          firstCenterY = s.y + padY + layout.lineHeight / 2;
+        } else if (alignV === 'bottom') {
+          firstCenterY = s.y + s.h - padY - layout.totalHeight + layout.lineHeight / 2;
+        } else {
+          firstCenterY = s.y + s.h / 2 - layout.totalHeight / 2 + layout.lineHeight / 2;
+        }
+        const txtColor = toRgb(s.text.color ?? '#1B1F27');
+        layout.lines.forEach((ln, idx) => {
+          const safe = safePdfText(ln.text);
+          if (!safe) return;
+          const textW = font.widthOfTextAtSize(safe, fontSize);
+          const xPos =
+            alignH === 'left'
+              ? s.x + padX
+              : alignH === 'right'
+                ? s.x + s.w - padX - textW
+                : s.x + (s.w - textW) / 2;
+          const worldCenterY = firstCenterY + idx * layout.lineHeight;
+          pdfPage.drawText(safe, {
+            x: xPos,
+            y: toPdfY(worldCenterY) - fontSize * 0.34,
+            size: fontSize,
+            font,
+            color: txtColor,
+          });
         });
       }
     }

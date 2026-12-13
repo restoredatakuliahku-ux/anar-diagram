@@ -46,11 +46,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-control bg-primary text-xs font-bold text-white">
-              FF
-            </div>
+            <img
+              src="/nodo-logo.png"
+              alt="Nodo"
+              className="h-8 w-8 shrink-0 rounded-control object-contain"
+            />
             <div>
-              <h1 className="text-base font-semibold">FlowForge</h1>
+              <h1 className="text-base font-semibold">Nodo</h1>
               <p className="text-xs text-muted">
                 {lang === 'id'
                   ? 'Pilih kanvas kosong, template bawaan, atau buka file .ffd lokal.'

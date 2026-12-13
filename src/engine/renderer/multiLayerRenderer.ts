@@ -46,7 +46,7 @@ import {
   LIFELINE_HEAD_HEIGHT,
 } from '@/engine/domains/umlSequence';
 import { getSwimlaneData } from '@/engine/domains/swimlane';
-import { layoutWrappedText } from '@/engine/text/textLayout';
+import { layoutWrappedText, normalizeFontFamily } from '@/engine/text/textLayout';
 import { deriveGradientEndColor } from '@/engine/styling/stylePresets';
 import {
   computeImageDrawRect,
@@ -683,10 +683,7 @@ function drawRichWrappedText(
   const fontSize = txt.fontSize ?? 13;
   const weight = txt.fontWeight === 'bold' ? '700' : '400';
   const style = txt.fontStyle === 'italic' ? 'italic' : 'normal';
-  const rawFamily =
-    txt.fontFamily ?? (sketchMode ? 'Caveat, cursive' : 'Inter, system-ui, sans-serif');
-  const family =
-    rawFamily === 'Inter' ? 'Inter, system-ui, sans-serif' : rawFamily;
+  const family = normalizeFontFamily(txt.fontFamily, sketchMode);
   ctx.font = `${style} ${weight} ${fontSize}px ${family}`;
   ctx.fillStyle = txt.color ?? '#1B1F27';
 
@@ -1473,10 +1470,37 @@ export function renderOverlayLayer(
 
     const merged = mergeRects(selectedShapes.map((s) => getShapeAABB(s)));
     if (merged) {
+      const isGrouped = scene.groups.some((g) =>
+        g.childIds.some((cid) => selectedSet.has(cid))
+      );
       const tl = worldToScreen({ x: merged.x, y: merged.y }, viewport);
+      const mw = merged.w * viewport.zoom;
+      const mh = merged.h * viewport.zoom;
+      ctx.save();
       ctx.strokeStyle = primary;
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(tl.x, tl.y, merged.w * viewport.zoom, merged.h * viewport.zoom);
+      if (isGrouped) {
+        ctx.setLineDash([6, 4]);
+      }
+      ctx.strokeRect(tl.x, tl.y, mw, mh);
+      ctx.setLineDash([]);
+      if (isGrouped) {
+        const tagText = 'Group';
+        ctx.font = '600 10px Inter, system-ui, sans-serif';
+        const tw = ctx.measureText(tagText).width + 10;
+        const th = 16;
+        const tx = tl.x;
+        const ty = Math.max(4, tl.y - th - 4);
+        ctx.fillStyle = primary;
+        ctx.beginPath();
+        ctx.roundRect(tx, ty, tw, th, 4);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tagText, tx + 5, ty + th / 2 + 0.5);
+      }
+      ctx.restore();
     }
   }
 
@@ -1512,44 +1536,46 @@ export function renderOverlayLayer(
             }))
         : [];
 
-    // Segment midpoints (drag to insert waypoint)
-    const mids = getConnectorSegmentMidpoints(res.points);
-    for (const m of mids) {
-      const obscuredByLabel = activeLabels.some(
-        (al) => Math.hypot(m.point.x - al.worldPos.x, m.point.y - al.worldPos.y) < 22
-      );
-      if (obscuredByLabel) continue;
-      const sp = worldToScreen(m.point, viewport);
-      ctx.beginPath();
-      ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
-      ctx.fillStyle = accent;
-      ctx.globalAlpha = 0.7;
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
+    // Segment midpoints, manual waypoints, and reconnect handles only appear when a single connector is selected
+    if (overlay.selectedIds.length === 1) {
+      const mids = getConnectorSegmentMidpoints(res.points);
+      for (const m of mids) {
+        const obscuredByLabel = activeLabels.some(
+          (al) => Math.hypot(m.point.x - al.worldPos.x, m.point.y - al.worldPos.y) < 22
+        );
+        if (obscuredByLabel) continue;
+        const sp = worldToScreen(m.point, viewport);
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = accent;
+        ctx.globalAlpha = 0.7;
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
 
-    // Explicit manual waypoints (drag to move, double-click to delete)
-    for (const wp of conn.waypoints) {
-      const sp = worldToScreen(wp, viewport);
-      ctx.beginPath();
-      ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fill();
-      ctx.strokeStyle = primary;
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
-    }
+      // Explicit manual waypoints (drag to move, double-click to delete)
+      for (const wp of conn.waypoints) {
+        const sp = worldToScreen(wp, viewport);
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.strokeStyle = primary;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
 
-    // Start & End reconnect handles
-    for (const endPt of [res.points[0], res.points[res.points.length - 1]]) {
-      const sp = worldToScreen(endPt, viewport);
-      ctx.beginPath();
-      ctx.arc(sp.x, sp.y, 5.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fill();
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      // Start & End reconnect handles
+      for (const endPt of [res.points[0], res.points[res.points.length - 1]]) {
+        const sp = worldToScreen(endPt, viewport);
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
     }
 
     // Re-render selected connector labels ABOVE the Layer 3 selection stroke so labels are never crossed out

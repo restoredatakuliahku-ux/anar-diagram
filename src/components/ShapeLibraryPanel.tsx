@@ -256,7 +256,7 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
               {t('library.favorites')} ({favoriteDefs.length})
             </button>
             {!collapsed.favorites && (
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
                 {favoriteDefs.map(renderCard)}
               </div>
             )}
@@ -291,7 +291,7 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
             </div>
             {!collapsed.custom &&
               (customDefs.length > 0 ? (
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
                   {customDefs.map(renderCard)}
                 </div>
               ) : (
@@ -326,7 +326,7 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
                 {t(CATEGORY_LABELS[catId])} ({items.length})
               </button>
               {!isCollapsed && (
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
                   {items.map(renderCard)}
                 </div>
               )}
@@ -350,7 +350,7 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
               {t('library.containers')} ({CONTAINER_DEFINITIONS.length})
             </button>
             {!collapsed.containers && (
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
                 {CONTAINER_DEFINITIONS.map((c) => {
                   const label = lang === 'id' ? c.labelId : c.labelEn;
                   return (

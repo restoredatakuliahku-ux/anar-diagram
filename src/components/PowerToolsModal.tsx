@@ -207,7 +207,7 @@ export const PowerToolsModal: React.FC<{
                   type="button"
                   onClick={() => {
                     const ext = codeLang === 'ts' ? 'ts' : codeLang === 'java' ? 'java' : 'sql';
-                    downloadBytes(generatedCode, `flowforge-export.${ext}`, 'text/plain');
+                    downloadBytes(generatedCode, `nodo-export.${ext}`, 'text/plain');
                     showToast(`Diekspor ke .${ext}`);
                   }}
                   className="flex h-7 items-center gap-1 rounded-control bg-primary px-2.5 font-medium text-white"

@@ -122,7 +122,7 @@ export const ShortcutsHelpModal: React.FC<{
           <div className="flex items-center justify-between text-[11px] text-muted">
             <span className="flex items-center gap-1">
               <BookOpen className="h-3.5 w-3.5" />
-              FlowForge v1.0.0 · 100% Offline-First
+              Nodo v1.2.0 · 100% Offline-First
             </span>
             <span>Tekan ? atau F1 kapan saja untuk membuka panduan ini</span>
           </div>

@@ -64,6 +64,7 @@ import {
 import { getUmlClassData } from '@/engine/domains/umlClass';
 import { getErdEntityData } from '@/engine/domains/erd';
 import { ConnectorInspector } from '@/components/ConnectorInspector';
+import { BufferedNumberInput } from '@/components/BufferedNumberInput';
 import {
   ContainerInspector,
   ErdEntityInspector,
@@ -119,16 +120,13 @@ const ScrubNumberInput: React.FC<{
       >
         {label}
       </span>
-      <input
-        type="number"
+      <BufferedNumberInput
         min={min}
         max={max}
         step={step}
-        value={Math.round(value)}
-        onChange={(e) => {
-          const v = Number(e.target.value);
-          if (Number.isFinite(v)) onChange(v);
-        }}
+        roundDisplay
+        value={value}
+        onChange={onChange}
         className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono text-xs"
       />
     </label>
@@ -739,17 +737,14 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
             </label>
             <label className="space-y-1">
               <span className="text-muted">Tebal</span>
-              <input
-                type="number"
+              <BufferedNumberInput
                 min={0}
                 max={12}
                 step={0.5}
                 value={shape.style.strokeWidth ?? 1.5}
-                onChange={(e) =>
+                onChange={(strokeWidth) =>
                   dispatch(
-                    createUpdateNodesStyleCommand([shape.id], {
-                      strokeWidth: Math.max(0, Number(e.target.value) || 0),
-                    })
+                    createUpdateNodesStyleCommand([shape.id], { strokeWidth })
                   )
                 }
                 className="h-7 w-full rounded-control border border-border bg-app px-1.5 font-mono"
@@ -885,20 +880,23 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
             </label>
             <label className="space-y-1">
               <span className="text-muted">Ukuran</span>
-              <input
-                type="number"
-                min={8}
-                max={72}
+              <BufferedNumberInput
+                min={6}
+                max={120}
+                step={1}
+                list="nodo-font-size-presets"
+                ariaLabel="Ukuran Font"
                 value={shape.text?.fontSize ?? 13}
-                onChange={(e) =>
-                  dispatch(
-                    createUpdateShapeTextCommand(shape.id, {
-                      fontSize: Math.max(8, Number(e.target.value) || 13),
-                    })
-                  )
+                onChange={(fontSize) =>
+                  dispatch(createUpdateShapeTextCommand(shape.id, { fontSize }))
                 }
                 className="h-7 w-full rounded-control border border-border bg-app px-1.5 font-mono"
               />
+              <datalist id="nodo-font-size-presets">
+                {[8, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72].map((sz) => (
+                  <option key={sz} value={sz} />
+                ))}
+              </datalist>
             </label>
           </div>
 

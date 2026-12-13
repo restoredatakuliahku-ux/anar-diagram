@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { FlattenedScene } from '@/core/model/sceneHelpers';
 import type { Point } from '@/core/model/types';
 import { resolveConnectorEndpoints } from '@/engine/connectors/portGeometry';
+import {
+  polylineIntersectsObstacles,
+  routeDirectionalOrthogonal,
+} from '@/engine/connectors/connectorGeometry';
 import type {
   ObstacleRect,
   RouteRequestItem,
@@ -78,6 +82,27 @@ export function useRoutingWorker(
         const exclude: string[] = [];
         if (conn.from.kind !== 'free') exclude.push(conn.from.shapeId);
         if (conn.to.kind !== 'free') exclude.push(conn.to.shapeId);
+
+        // Only invoke A* grid router when the clean port-aware orthogonal path actually
+        // collides with a third-party obstacle shape! This eliminates connector wobble/jumps
+        // when dragging grouped or multi-selected shapes across 20px grid boundaries.
+        const directPath = routeDirectionalOrthogonal(
+          eps.start.point,
+          eps.end.point,
+          eps.start.direction,
+          eps.end.direction
+        );
+        if (
+          !polylineIntersectsObstacles(
+            directPath,
+            obstacles,
+            new Set(exclude),
+            6
+          )
+        ) {
+          continue;
+        }
+
         routes.push({
           id: conn.id,
           start: eps.start.point,
@@ -86,7 +111,11 @@ export function useRoutingWorker(
         });
       }
 
-      if (routes.length === 0) return;
+      if (routes.length === 0) {
+        revisionRef.current += 1;
+        setRoutedWaypoints((prev) => (prev.size > 0 ? new Map() : prev));
+        return;
+      }
       revisionRef.current += 1;
       const req: WorkerRouteRequest = {
         revision: revisionRef.current,

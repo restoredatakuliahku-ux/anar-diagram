@@ -57,7 +57,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
 
   if (!open || !activePage) return null;
 
-  const baseName = (doc.title || 'flowforge-diagram')
+  const baseName = (doc.title || 'nodo-diagram')
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '-');
 
@@ -145,7 +145,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
                 <option value="png">PNG Gambar (.png)</option>
                 <option value="jpg">JPG Gambar (.jpg)</option>
                 <option value="pdf">PDF Vektor (.pdf)</option>
-                <option value="ffd">FlowForge Native (.ffd)</option>
+                <option value="ffd">Nodo Native (.ffd)</option>
                 <option value="json">JSON Data (.json)</option>
               </select>
             </label>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, RotateCcw, ShieldAlert } from 'lucide-react';
+import { BufferedNumberInput } from '@/components/BufferedNumberInput';
 import type { ConnectorNode, ShapeNode } from '@/core/model/types';
 import {
   createUpdateConnectorCommand,
@@ -95,15 +96,13 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
             </label>
             <label className="space-y-1">
               <span className="text-muted">Urutan Y</span>
-              <input
-                type="number"
+              <BufferedNumberInput
                 step={10}
-                value={Math.round(seqData.orderY)}
-                onChange={(e) =>
+                roundDisplay
+                value={seqData.orderY}
+                onChange={(orderY) =>
                   dispatch(
-                    createUpdateSequenceMessageCommand(connector.id, {
-                      orderY: Number(e.target.value) || seqData.orderY,
-                    })
+                    createUpdateSequenceMessageCommand(connector.id, { orderY })
                   )
                 }
                 className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono"
@@ -342,16 +341,15 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
 
         <label className="space-y-1">
           <span className="text-muted">{t('connector.strokeWidth')}</span>
-          <input
-            type="number"
+          <BufferedNumberInput
             min={0.5}
             max={10}
             step={0.5}
             value={connector.style.strokeWidth ?? 1.5}
-            onChange={(e) =>
+            onChange={(strokeWidth) =>
               dispatch(
                 createUpdateConnectorCommand(connector.id, {
-                  style: { strokeWidth: Math.max(0.5, Number(e.target.value) || 1.5) },
+                  style: { strokeWidth },
                 })
               )
             }

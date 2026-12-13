@@ -71,12 +71,12 @@ export function clearActiveFileBinding(): void {
 }
 
 export function buildSuggestedFfdFilename(title: string): string {
-  const base = (title || 'flowforge-diagram')
+  const base = (title || 'nodo-diagram')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  return `${base || 'flowforge-diagram'}.ffd`;
+  return `${base || 'nodo-diagram'}.ffd`;
 }
 
 function getPickerWindow(): PickerWindow | null {
@@ -171,7 +171,7 @@ export async function saveProjectBytes(
         suggestedName: suggestedName.endsWith('.ffd') ? suggestedName : `${suggestedName}.ffd`,
         types: [
           {
-            description: 'FlowForge Diagram (.ffd)',
+            description: 'Nodo Diagram (.ffd)',
             accept: { 'application/zip': ['.ffd'] },
           },
         ],
@@ -213,7 +213,7 @@ export async function openProjectFileWithPicker(): Promise<OpenFileResult> {
       multiple: false,
       types: [
         {
-          description: 'FlowForge Diagram (.ffd, .json)',
+          description: 'Nodo Diagram (.ffd, .json)',
           accept: {
             'application/zip': ['.ffd'],
             'application/json': ['.json'],

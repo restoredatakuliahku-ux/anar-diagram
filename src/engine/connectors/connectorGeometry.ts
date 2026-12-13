@@ -55,7 +55,7 @@ export interface ResolvedConnectorGeometry {
   bezier?: [Point, Point, Point, Point];
 }
 
-function routeDirectionalOrthogonal(
+export function routeDirectionalOrthogonal(
   start: Point,
   end: Point,
   startDir: PortDirection,
@@ -262,6 +262,50 @@ export function hitTestPolyline(
   for (let i = 1; i < polyline.length; i++) {
     if (distanceToSegment(point, polyline[i - 1], polyline[i]) <= tolerance) {
       return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether an axis-aligned / polyline connector path intersects any obstacle AABB
+ * (expanded by `padding`). Used so unobstructed orthogonal connectors stay rock-solid
+ * without unnecessary 20px A* grid re-snapping during drags.
+ */
+export function polylineIntersectsObstacles(
+  points: Point[],
+  obstacles: ReadonlyArray<{ id: string; x: number; y: number; w: number; h: number }>,
+  excludeIds: ReadonlySet<string>,
+  padding = 4
+): boolean {
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const minX = Math.min(a.x, b.x);
+    const maxX = Math.max(a.x, b.x);
+    const minY = Math.min(a.y, b.y);
+    const maxY = Math.max(a.y, b.y);
+
+    for (let j = 0; j < obstacles.length; j++) {
+      const o = obstacles[j];
+      if (excludeIds.has(o.id)) continue;
+      const ox1 = o.x - padding;
+      const oy1 = o.y - padding;
+      const ox2 = o.x + o.w + padding;
+      const oy2 = o.y + o.h + padding;
+
+      if (maxX < ox1 || minX > ox2 || maxY < oy1 || minY > oy2) continue;
+      // For orthogonal segments (horizontal or vertical), AABB overlap is exact!
+      if (Math.abs(a.x - b.x) < 0.5 || Math.abs(a.y - b.y) < 0.5) {
+        return true;
+      }
+      // Fallback sample check for diagonal segments
+      for (let s = 1; s < 8; s++) {
+        const t = s / 8;
+        const px = a.x + (b.x - a.x) * t;
+        const py = a.y + (b.y - a.y) * t;
+        if (px >= ox1 && px <= ox2 && py >= oy1 && py <= oy2) return true;
+      }
     }
   }
   return false;

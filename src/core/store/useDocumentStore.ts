@@ -28,7 +28,7 @@ export interface DocumentStoreState {
 const DEFAULT_MAX_HISTORY = 200;
 
 export const useDocumentStore = create<DocumentStoreState>((set) => ({
-  document: createBlankDocument('FlowForge PoC'),
+  document: createBlankDocument('Untitled Diagram'),
   history: { past: [], future: [], maxSteps: DEFAULT_MAX_HISTORY },
   dirty: false,
 

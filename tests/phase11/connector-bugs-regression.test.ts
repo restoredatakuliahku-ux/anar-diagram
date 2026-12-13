@@ -17,8 +17,17 @@ import {
   createAddConnectorCommand,
   createUpdateConnectorCommand,
 } from '@/core/commands/connectorCommands';
+import {
+  createGroupNodesCommand,
+  createMoveNodesCommand,
+  createUngroupNodesCommand,
+} from '@/core/commands/nodeCommands';
 import { createApplyRelationPresetCommand } from '@/core/commands/domainCommands';
-import { resolveConnectorGeometry } from '@/engine/connectors/connectorGeometry';
+import {
+  polylineIntersectsObstacles,
+  resolveConnectorGeometry,
+  routeDirectionalOrthogonal,
+} from '@/engine/connectors/connectorGeometry';
 
 describe('Connector & Relation Preset Regression Suite', () => {
   it('prevents duplicate node IDs on double-add and heals legacy duplicate-ID documents', () => {
@@ -151,5 +160,96 @@ describe('Connector & Relation Preset Regression Suite', () => {
     const afterUndo = buildFlattenedScene(useDocumentStore.getState().document).connectors[0];
     expect(afterUndo.routing).toBe('orthogonal');
     expect(afterUndo.waypoints).toHaveLength(2);
+  });
+
+  it('rigidly moves internal connector waypoints and free endpoints with grouped shapes and prevents duplicate groups', () => {
+    const store = useDocumentStore.getState();
+    store.replaceDocument(createBlankDocument('Group Motion Test'));
+
+    const s1 = createShapeNodeFromDefinition('process', 'g-s1', 100, 100);
+    const s2 = createShapeNodeFromDefinition('process', 'g-s2', 360, 100);
+    const connWithWaypoints: ConnectorNode = {
+      id: 'g-c1',
+      kind: 'connector',
+      from: { kind: 'port', shapeId: 'g-s1', portId: 'e' },
+      to: { kind: 'port', shapeId: 'g-s2', portId: 'w' },
+      routing: 'orthogonal',
+      waypoints: [{ x: 230, y: 60 }, { x: 230, y: 140 }],
+      jumpStyle: 'arc',
+      style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'solid' },
+      arrowStart: 'none',
+      arrowEnd: 'arrow',
+      labels: [],
+    };
+    const freeConn: ConnectorNode = {
+      id: 'g-c2',
+      kind: 'connector',
+      from: { kind: 'free', point: { x: 100, y: 200 } },
+      to: { kind: 'free', point: { x: 260, y: 200 } },
+      routing: 'straight',
+      waypoints: [],
+      jumpStyle: 'none',
+      style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'solid' },
+      arrowStart: 'none',
+      arrowEnd: 'arrow',
+      labels: [],
+    };
+
+    store.dispatch(createAddNodesCommand([s1, s2, connWithWaypoints, freeConn], 'Add nodes'));
+
+    // Group shapes + free connector (internal connWithWaypoints is auto-included!)
+    store.dispatch(createGroupNodesCommand(['g-s1', 'g-s2', 'g-c2'], 'grp-1'));
+    // Pressing Ctrl+G again on the same set must NOT create a duplicate group
+    store.dispatch(createGroupNodesCommand(['g-s1', 'g-s2', 'g-c2', 'g-c1'], 'grp-dup'));
+
+    const groupedScene = buildFlattenedScene(useDocumentStore.getState().document);
+    expect(groupedScene.groups).toHaveLength(1);
+    expect(groupedScene.groups[0].childIds).toEqual(
+      expect.arrayContaining(['g-s1', 'g-s2', 'g-c1', 'g-c2'])
+    );
+
+    // Move group by (+75, +40)
+    store.dispatch(createMoveNodesCommand(['g-s1', 'g-s2', 'g-c1', 'g-c2'], 75, 40));
+
+    const movedScene = buildFlattenedScene(useDocumentStore.getState().document);
+    const movedC1 = movedScene.connectors.find((c) => c.id === 'g-c1')!;
+    const movedC2 = movedScene.connectors.find((c) => c.id === 'g-c2')!;
+    expect(movedC1.waypoints).toEqual([
+      { x: 305, y: 100 },
+      { x: 305, y: 180 },
+    ]);
+    expect(movedC2.from.kind === 'free' && movedC2.from.point).toEqual({ x: 175, y: 240 });
+    expect(movedC2.to.kind === 'free' && movedC2.to.point).toEqual({ x: 335, y: 240 });
+
+    // Undo restores shapes AND connector waypoints/free endpoints together
+    store.undo();
+    const revertedC1 = buildFlattenedScene(useDocumentStore.getState().document).connectors.find(
+      (c) => c.id === 'g-c1'
+    )!;
+    expect(revertedC1.waypoints).toEqual([
+      { x: 230, y: 60 },
+      { x: 230, y: 140 },
+    ]);
+
+    // Ungroup removes group cleanly
+    store.dispatch(createUngroupNodesCommand(['g-s1']));
+    expect(buildFlattenedScene(useDocumentStore.getState().document).groups).toHaveLength(0);
+  });
+
+  it('detects obstacle collisions accurately so unobstructed orthogonal connectors do not wobble on grid drag', () => {
+    const direct = routeDirectionalOrthogonal(
+      { x: 160, y: 100 },
+      { x: 320, y: 100 },
+      'E',
+      'W'
+    );
+    const farObstacle = [{ id: 'o-far', x: 200, y: 260, w: 100, h: 60 }];
+    expect(polylineIntersectsObstacles(direct, farObstacle, new Set(), 6)).toBe(false);
+
+    const blockingObstacle = [{ id: 'o-mid', x: 210, y: 70, w: 60, h: 60 }];
+    expect(polylineIntersectsObstacles(direct, blockingObstacle, new Set(), 6)).toBe(true);
+    expect(polylineIntersectsObstacles(direct, blockingObstacle, new Set(['o-mid']), 6)).toBe(
+      false
+    );
   });
 });

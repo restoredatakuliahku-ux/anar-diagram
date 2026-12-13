@@ -1,10 +1,14 @@
-# FlowForge
+# Nodo
 
-**FlowForge** adalah aplikasi desktop diagramming **offline-first** lintas platform (Windows, macOS, Linux) sebagai alternatif modern, cepat, dan ringan untuk Microsoft Visio. Dibangun di atas **Tauri 2 (Rust)**, **React 18 + TypeScript**, dan **Canvas 2D Multi-Layer Engine** yang mampu merender 2.000+ shape dan 3.000+ konektor dengan mulus.
+<p align="left">
+  <img src="public/nodo-logo.png" alt="Nodo Logo" width="72" />
+</p>
+
+**Nodo** adalah aplikasi desktop diagramming **offline-first** lintas platform (Windows, macOS, Linux) sebagai alternatif modern, cepat, dan ringan untuk Microsoft Visio. Dibangun di atas **Tauri 2 (Rust)**, **React 18 + TypeScript**, dan **Canvas 2D Multi-Layer Engine** yang mampu merender 2.000+ shape dan 3.000+ konektor dengan mulus.
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Version](https://img.shields.io/badge/version-1.1.0-indigo.svg)
-![Tests](https://img.shields.io/badge/tests-97%20passing-brightgreen.svg)
+![Version](https://img.shields.io/badge/version-1.2.0-indigo.svg)
+![Tests](https://img.shields.io/badge/tests-99%20passing-brightgreen.svg)
 
 ---
 
@@ -70,12 +74,12 @@ npm run tauri dev
 # Build installer native (Windows .exe/.msi, macOS .dmg, Linux .AppImage/.deb)
 npm run tauri build
 ```
-> **Otomatis lewat GitHub Actions:** Push tag `v*` (atau jalankan manual workflow `Release FlowForge v1.x` di tab **Actions** GitHub) untuk mem-build otomatis installer `.exe` (NSIS), `.msi`, `.dmg`, `.AppImage`, dan `.deb` dengan aset ikon native lengkap di `src-tauri/icons/`.
+> **Otomatis lewat GitHub Actions:** Push tag `v*` (atau jalankan manual workflow `Release Nodo v1.x` di tab **Actions** GitHub) untuk mem-build otomatis installer `.exe` (NSIS), `.msi`, `.dmg`, `.AppImage`, dan `.deb` dengan aset ikon native lengkap di `src-tauri/icons/`.
 
 ### Pengujian & Build Produksi
 ```bash
 npm run typecheck   # TypeScript strict check (tsc --noEmit)
-npm test            # Jalankan seluruh 30 suite / 97 test (Vitest)
+npm test            # Jalankan seluruh 30 suite / 99 test (Vitest)
 npm run build       # Typecheck + Vite production bundle
 ```
 
