@@ -24,9 +24,9 @@ fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub fn get_app_info() -> AppInfo {
+fn get_app_info() -> AppInfo {
     AppInfo {
-        name: "FlowForge",
+        name: "Nodo",
         version: env!("CARGO_PKG_VERSION"),
         schema_version: "1.0.0",
         os: std::env::consts::OS,
@@ -35,17 +35,17 @@ pub fn get_app_info() -> AppInfo {
 }
 
 #[tauri::command]
-pub fn ping_ipc(nonce: u64) -> u64 {
+fn ping_ipc(nonce: u64) -> u64 {
     nonce
 }
 
 #[tauri::command]
-pub fn save_ffd_atomic(path: String, bytes: Vec<u8>) -> Result<(), String> {
+fn save_ffd_atomic(path: String, bytes: Vec<u8>) -> Result<(), String> {
     ffd::atomic_write_bytes(&PathBuf::from(path), &bytes)
 }
 
 #[tauri::command]
-pub fn read_ffd_bytes(path: String) -> Result<Vec<u8>, String> {
+fn read_ffd_bytes(path: String) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("Failed reading .ffd file: {e}"))?;
     // Validate archive integrity & zip-slip safety before returning to WebView
     let _ = ffd::validate_and_extract_document_json(&bytes)?;
@@ -53,7 +53,7 @@ pub fn read_ffd_bytes(path: String) -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command]
-pub fn upsert_autosave(
+fn upsert_autosave(
     app: AppHandle,
     doc_id: String,
     title: String,
@@ -65,19 +65,19 @@ pub fn upsert_autosave(
 }
 
 #[tauri::command]
-pub fn load_latest_autosave(app: AppHandle) -> Result<Option<storage::AutosaveRecord>, String> {
+fn load_latest_autosave(app: AppHandle) -> Result<Option<storage::AutosaveRecord>, String> {
     let conn = storage::open_storage(&resolve_db_path(&app)?)?;
     storage::load_latest_autosave(&conn)
 }
 
 #[tauri::command]
-pub fn clear_autosave(app: AppHandle, doc_id: String) -> Result<(), String> {
+fn clear_autosave(app: AppHandle, doc_id: String) -> Result<(), String> {
     let conn = storage::open_storage(&resolve_db_path(&app)?)?;
     storage::clear_autosave(&conn, &doc_id)
 }
 
 #[tauri::command]
-pub fn save_version_snapshot(
+fn save_version_snapshot(
     app: AppHandle,
     doc_id: String,
     label: String,
@@ -89,7 +89,7 @@ pub fn save_version_snapshot(
 }
 
 #[tauri::command]
-pub fn list_version_snapshots(
+fn list_version_snapshots(
     app: AppHandle,
     doc_id: String,
 ) -> Result<Vec<storage::VersionSnapshotRecord>, String> {
@@ -98,7 +98,7 @@ pub fn list_version_snapshots(
 }
 
 #[tauri::command]
-pub fn upsert_recent_file(
+fn upsert_recent_file(
     app: AppHandle,
     path: String,
     title: String,
@@ -109,13 +109,13 @@ pub fn upsert_recent_file(
 }
 
 #[tauri::command]
-pub fn list_recent_files(app: AppHandle) -> Result<Vec<storage::RecentFileRecord>, String> {
+fn list_recent_files(app: AppHandle) -> Result<Vec<storage::RecentFileRecord>, String> {
     let conn = storage::open_storage(&resolve_db_path(&app)?)?;
     storage::list_recent(&conn)
 }
 
 #[tauri::command]
-pub fn toggle_pin_recent_file(app: AppHandle, path: String) -> Result<(), String> {
+fn toggle_pin_recent_file(app: AppHandle, path: String) -> Result<(), String> {
     let conn = storage::open_storage(&resolve_db_path(&app)?)?;
     storage::toggle_pin_recent(&conn, &path)
 }
@@ -138,5 +138,5 @@ pub fn run() {
             toggle_pin_recent_file
         ])
         .run(tauri::generate_context!())
-        .expect("error while running FlowForge Tauri application");
+        .expect("error while running Nodo Tauri application");
 }

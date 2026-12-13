@@ -67,14 +67,39 @@ npm run dev
 ```
 
 ### Pengembangan & Build Desktop (`.exe` / `.msi` / `.dmg` / `.AppImage` / `.deb`)
+
+#### 1. Prasyarat Dependensi Sistem (Ubuntu 24.04 / Debian)
+Jika muncul error `linker cc not found` saat menjalankan Tauri build di Linux, install toolchain C dan library sistem Tauri 2 terlebih dahulu:
+```bash
+sudo apt update && sudo apt install -y \
+  build-essential curl wget file libxdo-dev libssl-dev \
+  libayatana-appindicator3-dev librsvg2-dev \
+  libwebkit2gtk-4.1-dev libgtk-3-dev patchelf pkg-config
+```
+
+#### 2. Jalankan Mode Dev & Build Lokal
 ```bash
 # Jalankan aplikasi desktop dalam mode dev
 npm run tauri dev
 
-# Build installer native (Windows .exe/.msi, macOS .dmg, Linux .AppImage/.deb)
+# Build installer lokal tanpa signing key (menghasilkan installer sesuai OS host)
+npm run tauri build -- --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+# Build rilis bertanda tangan (jika TAURI_SIGNING_PRIVATE_KEY sudah diatur)
 npm run tauri build
 ```
-> **Otomatis lewat GitHub Actions:** Push tag `v*` (atau jalankan manual workflow `Release Nodo v1.x` di tab **Actions** GitHub) untuk mem-build otomatis installer `.exe` (NSIS), `.msi`, `.dmg`, `.AppImage`, dan `.deb` dengan aset ikon native lengkap di `src-tauri/icons/`.
+
+Hasil installer lokal tersimpan di `src-tauri/target/release/bundle/`:
+- **Linux:** `bundle/deb/*.deb` dan `bundle/appimage/*.AppImage`
+- **Windows:** `bundle/nsis/*-setup.exe` dan `bundle/msi/*.msi`
+- **macOS:** `bundle/dmg/*.dmg`
+
+#### 3. Build Multi-OS Otomatis (`.exe`, `.msi`, `.dmg`, `.AppImage`, `.deb`) via GitHub Actions
+Build lokal hanya membuat installer untuk OS yang sedang dipakai. Untuk mem-build seluruh OS secara bersamaan (termasuk Windows `.exe` dari mesin Linux):
+```bash
+git push origin main --tags
+```
+Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) (`Release Nodo v1.x`) akan otomatis berjalan pada tag `v*` (atau bisa dipicu manual dari tab **Actions** GitHub) dan melampirkan seluruh installer di halaman **Releases**.
 
 ### Pengujian & Build Produksi
 ```bash
