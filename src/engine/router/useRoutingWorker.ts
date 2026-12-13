@@ -57,6 +57,8 @@ export function useRoutingWorker(
       (c) => c.routing === 'orthogonal' && c.waypoints.length === 0
     );
     if (orthogonalConnectors.length === 0 || orthogonalConnectors.length > 150) {
+      revisionRef.current += 1;
+      setRoutedWaypoints((prev) => (prev.size > 0 ? new Map() : prev));
       return;
     }
 

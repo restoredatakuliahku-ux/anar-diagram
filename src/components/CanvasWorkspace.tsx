@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   buildFlattenedScene,
   expandSelectionWithGroups,
@@ -20,7 +21,10 @@ import {
   createAddConnectorCommand,
   createAddPageGuideCommand,
   createQuickCreateConnectedShapeCommand,
+  createSwapConnectorArrowsCommand,
   createUpdateConnectorCommand,
+  getConnectorCenterLabel,
+  upsertConnectorCenterLabel,
 } from '@/core/commands/connectorCommands';
 import {
   createAddContainerCommand,
@@ -43,12 +47,16 @@ import {
 } from '@/core/commands/nodeCommands';
 import { createAddNodesCommand, useDocumentStore } from '@/core/store/useDocumentStore';
 import {
+  ArrowLeftRight,
   Bold,
   Copy,
+  CornerDownRight,
   ExternalLink,
   Lock,
+  Minus,
   Spline,
   Trash2,
+  Type,
 } from 'lucide-react';
 import { MinimapOverlay } from '@/components/MinimapOverlay';
 import { useEditorStore } from '@/core/store/useEditorStore';
@@ -77,6 +85,7 @@ import {
   hitTestShapePort,
 } from '@/engine/connectors/portGeometry';
 import {
+  getClosestRatioOnPolyline,
   getConnectorSegmentMidpoints,
   getPointAtRatio,
   hitTestPolyline,
@@ -97,6 +106,7 @@ import {
   renderRulers,
   type ContentRenderTelemetry,
 } from '@/engine/renderer/multiLayerRenderer';
+import { subscribeAssetLoaded } from '@/engine/io/assetCache';
 
 export interface CanvasWorkspaceProps {
   isDark: boolean;
@@ -105,6 +115,8 @@ export interface CanvasWorkspaceProps {
   onCopy?: () => void;
   onPaste?: (inPlace?: boolean) => void;
   onDuplicate?: () => void;
+  onDropImageFile?: (file: File, worldPt: Point) => void;
+  onDropDocumentFile?: (file: File) => void;
 }
 
 type DragSession =
@@ -163,6 +175,20 @@ type DragSession =
       coalesceKey: string;
     }
   | {
+      kind: 'pending-midpoint';
+      connectorId: string;
+      segmentIndex: number;
+      startScreen: Point;
+      baseWaypoints: Point[];
+    }
+  | {
+      kind: 'drag-label';
+      connectorId: string;
+      startScreen: Point;
+      started: boolean;
+      coalesceKey: string;
+    }
+  | {
       kind: 'move-container';
       containerId: string;
       startWorld: Point;
@@ -213,7 +239,10 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   onCopy,
   onPaste,
   onDuplicate,
+  onDropImageFile,
+  onDropDocumentFile,
 }) => {
+  const { t } = useTranslation();
   const doc = useDocumentStore((s) => s.document);
   const dispatch = useDocumentStore((s) => s.dispatch);
 
@@ -251,6 +280,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const setContextMenu = useEditorStore((s) => s.setContextMenu);
 
   const [inlineDraftText, setInlineDraftText] = useState('');
+  const inlineClosedRef = useRef(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const gridCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -262,8 +292,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [size, setSize] = useState({ width: 800, height: 600 });
   const [spacePressed, setSpacePressed] = useState(false);
   const [cursorStyle, setCursorStyle] = useState('default');
+  const [assetTick, setAssetTick] = useState(0);
   const cursorWorldRef = useRef<Point | null>(null);
   const dragRef = useRef<DragSession | null>(null);
+
+  useEffect(() => subscribeAssetLoaded(() => setAssetTick((t) => t + 1)), []);
 
   const scene = useMemo(() => buildFlattenedScene(doc), [doc]);
   const { routedWaypoints, lastRouteMs } = useRoutingWorker(scene, true);
@@ -352,6 +385,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     validateDangling,
     editingNodeId,
     doc.theme.sketchMode,
+    assetTick,
     size,
     syncCanvasDpr,
     onTelemetry,
@@ -378,6 +412,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         activeGuides,
         activeSpacings,
         dropTargetContainerId,
+        editingNodeId,
         routedWaypoints,
         validateDangling,
       },
@@ -394,6 +429,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     activeGuides,
     activeSpacings,
     dropTargetContainerId,
+    editingNodeId,
     routedWaypoints,
     validateDangling,
     isDark,
@@ -445,13 +481,31 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   );
 
   const hitTestTopConnector = useCallback(
-    (worldPt: Point): ConnectorNode | null => {
-      const tol = 7 / Math.max(viewport.zoom, 0.25);
+    (worldPt: Point, tolPx = 7): ConnectorNode | null => {
+      const tol = tolPx / Math.max(viewport.zoom, 0.25);
       for (let i = scene.connectors.length - 1; i >= 0; i--) {
         const c = scene.connectors[i];
         const res = resolveConnectorGeometry(c, scene.shapeMap, routedWaypoints);
-        if (res && hitTestPolyline(worldPt, res.points, tol)) {
+        if (!res) continue;
+        if (hitTestPolyline(worldPt, res.points, tol)) {
           return c;
+        }
+        // Also allow clicking/double-clicking directly on a connector's label pill (single or multi-line)
+        if (c.labels && c.labels.length > 0) {
+          for (const lbl of c.labels) {
+            if (!lbl.text) continue;
+            const pos = getPointAtRatio(res.points, lbl.t);
+            const lines = lbl.text.split('\n');
+            const longest = Math.max(...lines.map((l) => l.length));
+            const halfW = Math.max(24, Math.min(110, longest * 3.8 + 10));
+            const halfH = Math.max(12, lines.length * 9 + 6);
+            if (
+              Math.abs(worldPt.x - pos.x) <= halfW &&
+              Math.abs(worldPt.y - pos.y) <= halfH
+            ) {
+              return c;
+            }
+          }
         }
       }
       return null;
@@ -510,11 +564,12 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     [setViewport]
   );
 
-  // Drag-and-drop from Left Library Panel onto Canvas (shapes & containers)
+  // Drag-and-drop from Left Library Panel OR desktop image files onto Canvas
   const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     if (
       e.dataTransfer.types.includes('application/x-flowforge-shape') ||
-      e.dataTransfer.types.includes('application/x-flowforge-container')
+      e.dataTransfer.types.includes('application/x-flowforge-container') ||
+      e.dataTransfer.types.includes('Files')
     ) {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
@@ -524,16 +579,42 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const handleDrop = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
       if (!stageRef.current) return;
-      const containerType = e.dataTransfer.getData('application/x-flowforge-container');
-      const shapeType = e.dataTransfer.getData('application/x-flowforge-shape');
-      if (!shapeType && !containerType) return;
-
-      e.preventDefault();
       const rect = stageRef.current.getBoundingClientRect();
       const world = screenToWorld(
         { x: e.clientX - rect.left, y: e.clientY - rect.top },
         viewport
       );
+
+      // Handle desktop .ffd / .json document or image / SVG file drop directly onto canvas
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        const files = Array.from(e.dataTransfer.files);
+        if (onDropDocumentFile) {
+          const docFile = files.find((f) => /\.(ffd|json)$/i.test(f.name));
+          if (docFile) {
+            e.preventDefault();
+            onDropDocumentFile(docFile);
+            return;
+          }
+        }
+        if (onDropImageFile) {
+          const imgFile = files.find(
+            (f) =>
+              f.type.startsWith('image/') ||
+              /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name)
+          );
+          if (imgFile) {
+            e.preventDefault();
+            onDropImageFile(imgFile, world);
+            return;
+          }
+        }
+      }
+
+      const containerType = e.dataTransfer.getData('application/x-flowforge-container');
+      const shapeType = e.dataTransfer.getData('application/x-flowforge-shape');
+      if (!shapeType && !containerType) return;
+
+      e.preventDefault();
       const gridSize = scene.page?.grid.size ?? 20;
       const snap = Boolean(scene.page?.grid.snap);
       const wx = snapValue(world.x, gridSize, snap);
@@ -552,6 +633,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return;
       }
 
+      // If user drags a Text (`textbox`) shape directly onto a connector, attach it as that connector's label!
+      if (shapeType === 'textbox') {
+        const hitConn = hitTestTopConnector(world, 18);
+        if (hitConn && !hitConn.locked) {
+          selectOnly(hitConn.id);
+          setEditingNodeId(hitConn.id);
+          return;
+        }
+      }
+
       const id = genId('shape');
       const node = createShapeNodeFromDefinition(shapeType, id, wx, wy);
       const enclosing = findEnclosingContainer(scene.containers, { x: wx, y: wy });
@@ -559,7 +650,17 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       dispatch(createAddNodesCommand([node], `Drop ${shapeType}`));
       selectOnly(id);
     },
-    [viewport, scene.page, scene.containers, dispatch, selectOnly]
+    [
+      viewport,
+      scene.page,
+      scene.containers,
+      dispatch,
+      selectOnly,
+      hitTestTopConnector,
+      setEditingNodeId,
+      onDropImageFile,
+      onDropDocumentFile,
+    ]
   );
 
   // Drag from Horizontal or Vertical Ruler to add persistent PageGuide
@@ -582,44 +683,100 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     [viewport, dispatch]
   );
 
-  const commitInlineText = useCallback(() => {
+  // Sync inline draft whenever editingNodeId opens (whether via double-click, context menu, or Enter/F2)
+  useEffect(() => {
     if (!editingNodeId) return;
+    inlineClosedRef.current = false;
     const shape = scene.shapeMap.get(editingNodeId);
     if (shape) {
-      dispatch(
-        createUpdateShapeTextCommand(shape.id, { content: inlineDraftText }, true)
-      );
-    } else {
-      const conn = scene.connectors.find((c) => c.id === editingNodeId);
-      if (conn) {
-        const trimmed = inlineDraftText.trim();
-        dispatch(
-          createUpdateConnectorCommand(conn.id, {
-            labels: trimmed
-              ? [{ id: conn.labels?.[0]?.id ?? 'lbl-1', text: trimmed, t: 0.5, background: true }]
-              : [],
-          })
-        );
-      }
+      setInlineDraftText(shape.text?.content ?? '');
+      return;
     }
+    const conn = scene.connectors.find((c) => c.id === editingNodeId);
+    if (conn) {
+      const centerLbl = getConnectorCenterLabel(conn.labels);
+      setInlineDraftText(centerLbl?.text ?? '');
+      return;
+    }
+    const cont = scene.containerMap.get(editingNodeId);
+    if (cont) {
+      setInlineDraftText(cont.title ?? '');
+    }
+  }, [editingNodeId]);
+
+  const cancelInlineText = useCallback(() => {
+    inlineClosedRef.current = true;
     setEditingNodeId(null);
-  }, [editingNodeId, inlineDraftText, scene.shapeMap, scene.connectors, dispatch, setEditingNodeId]);
+  }, [setEditingNodeId]);
+
+  const commitInlineText = useCallback(
+    (overrideText?: string) => {
+      if (!editingNodeId || inlineClosedRef.current) return;
+      inlineClosedRef.current = true;
+      const finalValue = overrideText !== undefined ? overrideText : inlineDraftText;
+
+      const shape = scene.shapeMap.get(editingNodeId);
+      if (shape) {
+        dispatch(
+          createUpdateShapeTextCommand(shape.id, { content: finalValue }, true)
+        );
+      } else {
+        const conn = scene.connectors.find((c) => c.id === editingNodeId);
+        if (conn) {
+          const nextLabels = upsertConnectorCenterLabel(conn.labels, finalValue);
+          dispatch(
+            createUpdateConnectorCommand(conn.id, {
+              labels: nextLabels,
+            })
+          );
+        } else {
+          const cont = scene.containerMap.get(editingNodeId);
+          if (cont) {
+            const trimmedTitle = finalValue.trim();
+            if (trimmedTitle && trimmedTitle !== cont.title) {
+              dispatch(createUpdateContainerCommand(cont.id, { title: trimmedTitle }));
+            }
+          }
+        }
+      }
+      setEditingNodeId(null);
+    },
+    [
+      editingNodeId,
+      inlineDraftText,
+      scene.shapeMap,
+      scene.connectors,
+      scene.containerMap,
+      dispatch,
+      setEditingNodeId,
+    ]
+  );
 
   const openInlineEditor = useCallback(
     (nodeId: string) => {
       const shape = scene.shapeMap.get(nodeId);
       if (shape && !shape.locked) {
+        inlineClosedRef.current = false;
         setInlineDraftText(shape.text?.content ?? '');
         setEditingNodeId(shape.id);
         return;
       }
       const conn = scene.connectors.find((c) => c.id === nodeId);
       if (conn && !conn.locked) {
-        setInlineDraftText(conn.labels?.[0]?.text ?? '');
+        inlineClosedRef.current = false;
+        const centerLbl = getConnectorCenterLabel(conn.labels);
+        setInlineDraftText(centerLbl?.text ?? '');
         setEditingNodeId(conn.id);
+        return;
+      }
+      const cont = scene.containerMap.get(nodeId);
+      if (cont && !cont.locked) {
+        inlineClosedRef.current = false;
+        setInlineDraftText(cont.title ?? '');
+        setEditingNodeId(cont.id);
       }
     },
-    [scene.shapeMap, scene.connectors, setEditingNodeId]
+    [scene.shapeMap, scene.connectors, scene.containerMap, setEditingNodeId]
   );
 
   const handleDoubleClick = useCallback(
@@ -658,12 +815,21 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       if (hitConn && !hitConn.locked) {
         selectOnly(hitConn.id);
         openInlineEditor(hitConn.id);
+        return;
+      }
+
+      // 4. Double-click container / swimlane header -> inline title rename
+      const hitCont = findEnclosingContainer(scene.containers, world);
+      if (hitCont && !hitCont.locked && world.y <= hitCont.y + 34) {
+        selectOnly(hitCont.id);
+        openInlineEditor(hitCont.id);
       }
     },
     [
       viewport,
       selectedIds,
       scene.connectors,
+      scene.containers,
       dispatch,
       hitTestTopShape,
       hitTestTopConnector,
@@ -720,8 +886,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return;
       }
 
-      // Free Text tool (T): click canvas to create textbox & edit immediately
+      // Free Text tool (T): if clicked on/near a connector or shape, edit its label directly;
+      // otherwise create a new textbox on empty canvas.
       if (activeTool === 'text') {
+        const hitConn = hitTestTopConnector(world, 18);
+        if (hitConn && !hitConn.locked) {
+          selectOnly(hitConn.id);
+          setActiveTool('select');
+          openInlineEditor(hitConn.id);
+          return;
+        }
+        const hitShape = hitTestTopShape(world);
+        if (hitShape && !hitShape.locked) {
+          selectOnly(hitShape.id);
+          setActiveTool('select');
+          openInlineEditor(hitShape.id);
+          return;
+        }
         const id = genId('txt');
         const txtNode = createShapeNodeFromDefinition('textbox', id, world.x, world.y);
         txtNode.text = { ...txtNode.text, content: 'Teks baru' };
@@ -735,6 +916,15 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       // Click-to-place tool from Library
       if (activeTool === 'place' && placingShapeType) {
+        if (placingShapeType === 'textbox') {
+          const hitConn = hitTestTopConnector(world, 18);
+          if (hitConn && !hitConn.locked) {
+            selectOnly(hitConn.id);
+            setActiveTool('select');
+            openInlineEditor(hitConn.id);
+            return;
+          }
+        }
         const gridSize = scene.page?.grid.size ?? 20;
         const snap = Boolean(scene.page?.grid.snap);
         const id = genId('shape');
@@ -808,30 +998,49 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               return;
             }
 
-            // Midpoint handle drag -> insert new waypoint
+            // Dragging the connector's existing center label pill slides its t ratio along the line
+            const centerLbl = getConnectorCenterLabel(selConn.labels);
+            if (centerLbl && centerLbl.text) {
+              const lblPos = getPointAtRatio(res.points, centerLbl.t);
+              const lines = centerLbl.text.split('\n');
+              const longest = Math.max(...lines.map((l) => l.length));
+              const halfW = Math.max(24, Math.min(110, longest * 3.8 + 10));
+              const halfH = Math.max(12, lines.length * 9 + 6);
+              if (
+                Math.abs(world.x - lblPos.x) <= halfW &&
+                Math.abs(world.y - lblPos.y) <= halfH
+              ) {
+                dragRef.current = {
+                  kind: 'drag-label',
+                  connectorId: selConn.id,
+                  startScreen: screen,
+                  started: false,
+                  coalesceKey: `lbl-pos-${Date.now()}`,
+                };
+                return;
+              }
+            }
+
+            // Midpoint handle -> defer waypoint insertion until pointer drags >= 4px
+            // so double-clicking the center of a connector cleanly opens the label editor!
             const mids = getConnectorSegmentMidpoints(res.points);
             const hitMid = mids.find(
               (m) => Math.hypot(world.x - m.point.x, world.y - m.point.y) <= r
             );
             if (hitMid) {
+              // Never copy 19 sampled Bezier curve vertices into manual waypoints!
               const baseWps =
                 selConn.waypoints.length > 0
                   ? [...selConn.waypoints]
-                  : res.points.slice(1, -1);
-              const insertIdx = Math.min(hitMid.segmentIndex, baseWps.length);
-              baseWps.splice(insertIdx, 0, {
-                x: Math.round(hitMid.point.x),
-                y: Math.round(hitMid.point.y),
-              });
-              const key = `wp-add-${Date.now()}`;
-              dispatch(
-                createUpdateConnectorCommand(selConn.id, { waypoints: baseWps }, key)
-              );
+                  : res.isCurved || selConn.routing === 'straight'
+                    ? []
+                    : res.points.slice(1, -1);
               dragRef.current = {
-                kind: 'waypoint',
+                kind: 'pending-midpoint',
                 connectorId: selConn.id,
-                waypointIndex: insertIdx,
-                coalesceKey: key,
+                segmentIndex: res.isCurved ? 0 : hitMid.segmentIndex,
+                startScreen: screen,
+                baseWaypoints: baseWps,
               };
               return;
             }
@@ -1067,6 +1276,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       doc,
       setSelection,
       hitTestTopConnector,
+      openInlineEditor,
       clearSelection,
       setMarquee,
     ]
@@ -1166,6 +1376,47 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             drag.end === 'from' ? { from: target.endpoint } : { to: target.endpoint },
             drag.coalesceKey
           )
+        );
+        return;
+      }
+
+      if (drag.kind === 'pending-midpoint') {
+        if (Math.hypot(screen.x - drag.startScreen.x, screen.y - drag.startScreen.y) < 4) {
+          return;
+        }
+        const nextWps = [...drag.baseWaypoints];
+        const insertIdx = Math.min(drag.segmentIndex, nextWps.length);
+        nextWps.splice(insertIdx, 0, {
+          x: snapValue(world.x, gridSize, snapEnabled),
+          y: snapValue(world.y, gridSize, snapEnabled),
+        });
+        const key = `wp-add-${Date.now()}`;
+        dispatch(createUpdateConnectorCommand(drag.connectorId, { waypoints: nextWps }, key));
+        dragRef.current = {
+          kind: 'waypoint',
+          connectorId: drag.connectorId,
+          waypointIndex: insertIdx,
+          coalesceKey: key,
+        };
+        return;
+      }
+
+      if (drag.kind === 'drag-label') {
+        if (!drag.started) {
+          if (Math.hypot(screen.x - drag.startScreen.x, screen.y - drag.startScreen.y) < 3) {
+            return;
+          }
+          drag.started = true;
+        }
+        const conn = scene.connectors.find((c) => c.id === drag.connectorId);
+        if (!conn) return;
+        const res = resolveConnectorGeometry(conn, scene.shapeMap, routedWaypoints);
+        const centerLbl = getConnectorCenterLabel(conn.labels);
+        if (!res || !centerLbl) return;
+        const nextT = getClosestRatioOnPolyline(world, res.points);
+        const nextLabels = upsertConnectorCenterLabel(conn.labels, centerLbl.text, nextT);
+        dispatch(
+          createUpdateConnectorCommand(conn.id, { labels: nextLabels }, drag.coalesceKey)
         );
         return;
       }
@@ -1557,15 +1808,20 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 return (
                   <textarea
                     autoFocus
+                    aria-label="Edit shape text"
                     value={inlineDraftText}
                     onChange={(e) => setInlineDraftText(e.target.value)}
-                    onBlur={commitInlineText}
+                    onBlur={(e) => commitInlineText(e.currentTarget.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
                       if (e.key === 'Escape') {
-                        setEditingNodeId(null);
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelInlineText();
                       } else if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
-                        commitInlineText();
+                        e.stopPropagation();
+                        commitInlineText(e.currentTarget.value);
                       }
                     }}
                     style={{
@@ -1584,7 +1840,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                           ? `rotate(${editShape.rotation}deg)`
                           : undefined,
                     }}
-                    className="absolute z-20 resize-none overflow-hidden rounded border-2 border-primary bg-white/95 p-1.5 leading-snug outline-none shadow-floating"
+                    className="select-text absolute z-20 resize-none overflow-hidden rounded border-2 border-primary bg-white/95 p-1.5 leading-snug outline-none shadow-floating"
                   />
                 );
               }
@@ -1596,22 +1852,74 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   routedWaypoints
                 );
                 if (!res) return null;
-                const mid = getPointAtRatio(res.points, 0.5);
+                const labelRatio = getConnectorCenterLabel(editConn.labels)?.t ?? 0.5;
+                const mid = getPointAtRatio(res.points, labelRatio);
                 const sx = mid.x * viewport.zoom + viewport.offsetX;
                 const sy = mid.y * viewport.zoom + viewport.offsetY;
+                const lineCount = Math.max(1, Math.min(5, inlineDraftText.split('\n').length));
+                const boxH = Math.max(30, lineCount * 18 + 12);
+                return (
+                  <div
+                    style={{ left: sx - 90, top: sy - boxH / 2, width: 180 }}
+                    className="absolute z-20 flex flex-col items-center"
+                  >
+                    <textarea
+                      autoFocus
+                      rows={lineCount}
+                      aria-label="Edit connector label"
+                      placeholder="Label..."
+                      value={inlineDraftText}
+                      onChange={(e) => setInlineDraftText(e.target.value)}
+                      onBlur={(e) => commitInlineText(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelInlineText();
+                        } else if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          commitInlineText(e.currentTarget.value);
+                        }
+                      }}
+                      style={{ height: boxH }}
+                      className="select-text w-full resize-none overflow-hidden rounded-control border-2 border-primary bg-white px-2 py-1 text-center text-xs leading-snug text-slate-900 shadow-floating outline-none"
+                    />
+                    <span className="mt-0.5 rounded bg-slate-900/80 px-1.5 py-0.5 text-[10px] text-white shadow-sm">
+                      Enter simpan · Shift+Enter baris baru
+                    </span>
+                  </div>
+                );
+              }
+              const editCont = scene.containerMap.get(editingNodeId);
+              if (editCont) {
+                const left = editCont.x * viewport.zoom + viewport.offsetX;
+                const top = editCont.y * viewport.zoom + viewport.offsetY;
+                const width = Math.max(120, editCont.w * viewport.zoom);
+                const height = Math.max(26, 28 * viewport.zoom);
                 return (
                   <input
                     autoFocus
                     type="text"
+                    aria-label="Edit container title"
                     value={inlineDraftText}
                     onChange={(e) => setInlineDraftText(e.target.value)}
-                    onBlur={commitInlineText}
+                    onBlur={(e) => commitInlineText(e.currentTarget.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape') setEditingNodeId(null);
-                      else if (e.key === 'Enter') commitInlineText();
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelInlineText();
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        commitInlineText(e.currentTarget.value);
+                      }
                     }}
-                    style={{ left: sx - 70, top: sy - 14, width: 140 }}
-                    className="absolute z-20 h-7 rounded-control border-2 border-primary bg-white px-2 text-center text-xs text-slate-900 shadow-floating outline-none"
+                    style={{ left, top, width, height }}
+                    className="select-text absolute z-20 rounded-t border-2 border-primary bg-panel px-2.5 text-xs font-semibold text-ink shadow-floating outline-none"
                   />
                 );
               }
@@ -1706,6 +2014,142 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                     }}
                     className="flex h-6 w-6 items-center justify-center rounded text-danger hover:bg-primary-soft"
                     title="Delete"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })()}
+
+          {/* Floating Mini-Toolbar for single selected unlocked connector (Phase 11) */}
+          {!editingNodeId &&
+            !contextMenu &&
+            selectedIds.length === 1 &&
+            (() => {
+              const c = scene.connectors.find((item) => item.id === selectedIds[0]);
+              if (!c || c.locked) return null;
+              const res = resolveConnectorGeometry(c, scene.shapeMap, routedWaypoints);
+              if (!res || res.points.length < 2) return null;
+              const mid = getPointAtRatio(res.points, 0.5);
+              const sx = mid.x * viewport.zoom + viewport.offsetX;
+              const sy = mid.y * viewport.zoom + viewport.offsetY;
+              if (sy < 24 || sy > size.height + 20) return null;
+              const isDashed = c.style.strokeDash === 'dashed';
+              return (
+                <div
+                  role="toolbar"
+                  aria-label="Connector quick actions"
+                  style={{
+                    left: clamp(sx - 122, 8, Math.max(8, size.width - 252)),
+                    top: clamp(sy - 52, 8, Math.max(8, size.height - 44)),
+                  }}
+                  className="pointer-events-auto absolute z-10 flex h-8 items-center gap-0.5 rounded-card border border-border bg-panel px-1.5 text-ink shadow-floating"
+                >
+                  <button
+                    type="button"
+                    onClick={() => openInlineEditor(c.id)}
+                    className="flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium hover:bg-primary-soft hover:text-primary"
+                    title={`${t('connector.editLabel')} (Enter / F2)`}
+                    aria-label={t('connector.editLabel')}
+                  >
+                    <Type className="h-3.5 w-3.5" />
+                    <span>Label</span>
+                  </button>
+                  <div className="mx-0.5 h-4 w-px bg-border" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatch(createUpdateConnectorCommand(c.id, { routing: 'straight' }))
+                    }
+                    className={`flex h-6 w-6 items-center justify-center rounded ${
+                      c.routing === 'straight'
+                        ? 'bg-primary-soft text-primary'
+                        : 'text-muted hover:bg-primary-soft hover:text-ink'
+                    }`}
+                    title={t('connector.routingStraight')}
+                    aria-label={t('connector.routingStraight')}
+                  >
+                    <Minus className="h-3.5 w-3.5 -rotate-45" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatch(createUpdateConnectorCommand(c.id, { routing: 'orthogonal' }))
+                    }
+                    className={`flex h-6 w-6 items-center justify-center rounded ${
+                      c.routing === 'orthogonal'
+                        ? 'bg-primary-soft text-primary'
+                        : 'text-muted hover:bg-primary-soft hover:text-ink'
+                    }`}
+                    title={t('connector.routingOrthogonal')}
+                    aria-label={t('connector.routingOrthogonal')}
+                  >
+                    <CornerDownRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatch(createUpdateConnectorCommand(c.id, { routing: 'curved' }))
+                    }
+                    className={`flex h-6 w-6 items-center justify-center rounded ${
+                      c.routing === 'curved'
+                        ? 'bg-primary-soft text-primary'
+                        : 'text-muted hover:bg-primary-soft hover:text-ink'
+                    }`}
+                    title={t('connector.routingCurved')}
+                    aria-label={t('connector.routingCurved')}
+                  >
+                    <Spline className="h-3.5 w-3.5" />
+                  </button>
+                  <div className="mx-0.5 h-4 w-px bg-border" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatch(
+                        createUpdateConnectorCommand(c.id, {
+                          style: { strokeDash: isDashed ? 'solid' : 'dashed' },
+                        })
+                      )
+                    }
+                    className={`flex h-6 w-6 items-center justify-center rounded ${
+                      isDashed
+                        ? 'bg-primary-soft text-primary'
+                        : 'text-muted hover:bg-primary-soft hover:text-ink'
+                    }`}
+                    title={t('connector.toggleDashed')}
+                    aria-label={t('connector.toggleDashed')}
+                  >
+                    <svg className="h-3.5 w-3.5" viewBox="0 0 16 16" fill="none">
+                      <line
+                        x1="2"
+                        y1="8"
+                        x2="14"
+                        y2="8"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeDasharray="3 2.5"
+                      />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dispatch(createSwapConnectorArrowsCommand(c.id))}
+                    className="flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-primary-soft hover:text-ink"
+                    title={t('connector.swapArrows')}
+                    aria-label={t('connector.swapArrows')}
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dispatch(createDeleteNodesCommand([c.id]));
+                      clearSelection();
+                    }}
+                    className="flex h-6 w-6 items-center justify-center rounded text-danger hover:bg-primary-soft"
+                    title={t('toolbar.delete')}
+                    aria-label={t('toolbar.delete')}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>

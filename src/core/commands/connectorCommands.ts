@@ -23,6 +23,49 @@ export interface ConnectorPatch {
   labels?: ConnectorLabel[];
 }
 
+/**
+ * Finds the primary center label of a connector (t strictly between 0.25 and 0.75).
+ */
+export function getConnectorCenterLabel(
+  labels?: ConnectorLabel[]
+): ConnectorLabel | undefined {
+  if (!labels || labels.length === 0) return undefined;
+  return labels.find((l) => l.t > 0.25 && l.t < 0.75);
+}
+
+/**
+ * Updates or removes a connector's center label while preserving endpoint multiplicity labels
+ * (t <= 0.25 or t >= 0.75) and existing center label position `t`.
+ */
+export function upsertConnectorCenterLabel(
+  existingLabels: ConnectorLabel[] | undefined,
+  rawText: string,
+  customT?: number
+): ConnectorLabel[] {
+  const existing = existingLabels ?? [];
+  const edgeLabels = existing.filter((l) => l.t <= 0.25 || l.t >= 0.75);
+  const currentCenter = getConnectorCenterLabel(existing);
+  const trimmed = rawText.replace(/\r\n/g, '\n').trim();
+
+  if (!trimmed) {
+    return edgeLabels;
+  }
+
+  const nextT =
+    customT !== undefined
+      ? Math.max(0.26, Math.min(0.74, customT))
+      : currentCenter?.t ?? 0.5;
+
+  const updatedCenter: ConnectorLabel = {
+    id: currentCenter?.id ?? 'lbl-center',
+    text: trimmed,
+    t: nextT,
+    background: currentCenter?.background ?? true,
+  };
+
+  return [...edgeLabels, updatedCenter];
+}
+
 export function createAddConnectorCommand(
   connector: ConnectorNode,
   label = 'Add connector'
@@ -59,7 +102,14 @@ export function createUpdateConnectorCommand(
         if (node && node.kind === 'connector' && !node.locked) {
           if (patch.from !== undefined) node.from = patch.from;
           if (patch.to !== undefined) node.to = patch.to;
-          if (patch.routing !== undefined) node.routing = patch.routing;
+          if (patch.routing !== undefined) {
+            const routingChanged = node.routing !== patch.routing;
+            node.routing = patch.routing;
+            // Switching explicitly to straight/curved/orthogonal should visibly take effect immediately
+            if (routingChanged && patch.waypoints === undefined && patch.routing !== 'free') {
+              node.waypoints = [];
+            }
+          }
           if (patch.waypoints !== undefined) node.waypoints = patch.waypoints;
           if (patch.jumpStyle !== undefined) node.jumpStyle = patch.jumpStyle;
           if (patch.arrowStart !== undefined) node.arrowStart = patch.arrowStart;
@@ -68,6 +118,30 @@ export function createUpdateConnectorCommand(
           if (patch.style !== undefined) {
             node.style = { ...node.style, ...patch.style };
           }
+          return;
+        }
+      }
+    },
+  };
+}
+
+export function createSwapConnectorArrowsCommand(
+  connectorId: string
+): DocumentCommand {
+  return {
+    type: 'connector.swapArrows',
+    label: 'Swap connector arrows',
+    apply(draft) {
+      const page =
+        draft.pages.find((p) => p.id === draft.activePageId) ?? draft.pages[0];
+      if (!page) return;
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        const node = layer.nodes.find((n) => n.id === connectorId);
+        if (node && node.kind === 'connector' && !node.locked) {
+          const prevStart = node.arrowStart;
+          node.arrowStart = node.arrowEnd;
+          node.arrowEnd = prevStart;
           return;
         }
       }

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, ChevronDown, ChevronRight, Search, Star } from 'lucide-react';
+import { Box, ChevronDown, ChevronRight, Pencil, Search, Star, Trash2 } from 'lucide-react';
 import {
   CONTAINER_DEFINITIONS,
   getDiagramModeConfig,
@@ -9,7 +9,7 @@ import {
   type ShapeCategory,
   type ShapeDefinition,
 } from '@/engine/shapes/shapeRegistry';
-import type { ContainerNode, DiagramMode } from '@/core/model/types';
+import type { ContainerNode, CustomShapeRecord, DiagramMode } from '@/core/model/types';
 import { useEditorStore } from '@/core/store/useEditorStore';
 
 export interface ShapeLibraryPanelProps {
@@ -17,6 +17,14 @@ export interface ShapeLibraryPanelProps {
   onInsertAtCenter: (shapeType: string) => void;
   onInsertContainerAtCenter: (containerType: ContainerNode['containerType']) => void;
   onOpenCustomShapeEditor?: () => void;
+  onEditCustomShape?: (
+    record: CustomShapeRecord,
+    scope: 'project' | 'app' | 'both'
+  ) => void;
+  onDeleteCustomShape?: (
+    shapeId: string,
+    scope: 'project' | 'app' | 'both'
+  ) => void;
   refreshKey?: number;
 }
 
@@ -32,7 +40,16 @@ const CATEGORY_LABELS: Record<ShapeCategory, string> = {
 };
 
 const ShapeThumb: React.FC<{ def: ShapeDefinition }> = ({ def }) => {
-  const ir = useMemo(() => def.buildIR(40, 26, Math.min(def.defaultStyle.cornerRadius ?? 0, 8)), [def]);
+  const { ir, viewBox } = useMemo(() => {
+    const w = Math.max(40, Math.min(def.defaultW, 120));
+    const h = Math.max(26, Math.min(def.defaultH, 96));
+    const padX = Math.max(8, Math.round(w * 0.14));
+    const padY = Math.max(6, Math.round(h * 0.14));
+    return {
+      ir: def.buildIR(w, h, Math.min(def.defaultStyle.cornerRadius ?? 0, 14)),
+      viewBox: `${-w / 2 - padX} ${-h / 2 - padY} ${w + padX * 2} ${h + padY * 2}`,
+    };
+  }, [def]);
   const fill =
     def.defaultStyle.fillType === 'none' || def.defaultStyle.fill === 'transparent'
       ? 'none'
@@ -43,16 +60,24 @@ const ShapeThumb: React.FC<{ def: ShapeDefinition }> = ({ def }) => {
       : (def.defaultStyle.stroke ?? '#4F46E5');
 
   return (
-    <svg viewBox="-24 -16 48 32" className="h-7 w-11 shrink-0 overflow-visible">
+    <svg viewBox={viewBox} className="h-7 w-11 shrink-0 overflow-hidden">
       <path
         d={ir.outline}
         fill={fill}
         stroke={stroke}
         strokeWidth={1.5}
+        vectorEffect="non-scaling-stroke"
         strokeDasharray={def.type === 'textbox' ? '2 2' : undefined}
       />
       {ir.details?.map((d, idx) => (
-        <path key={idx} d={d} fill="none" stroke={stroke} strokeWidth={1.2} />
+        <path
+          key={idx}
+          d={d}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.25}
+          vectorEffect="non-scaling-stroke"
+        />
       ))}
     </svg>
   );
@@ -63,6 +88,8 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
   onInsertAtCenter,
   onInsertContainerAtCenter,
   onOpenCustomShapeEditor,
+  onEditCustomShape,
+  onDeleteCustomShape,
   refreshKey = 0,
 }) => {
   const { t, i18n } = useTranslation();
@@ -85,9 +112,17 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
     void refreshKey;
     return searchShapes(query, lang);
   }, [query, lang, refreshKey]);
+  const customDefs = useMemo(
+    () => filtered.filter((d) => d.isCustom),
+    [filtered, refreshKey]
+  );
+  const builtinFiltered = useMemo(
+    () => filtered.filter((d) => !d.isCustom),
+    [filtered, refreshKey]
+  );
   const favoriteDefs = useMemo(
     () => favoriteShapes.map((type) => getShapeDefinition(type)),
-    [favoriteShapes]
+    [favoriteShapes, refreshKey]
   );
 
   const toggleSection = (key: string) =>
@@ -97,6 +132,14 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
     const isPlacing = activeTool === 'place' && placingShapeType === def.type;
     const isFav = favoriteShapes.includes(def.type);
     const label = lang === 'id' ? def.labelId : def.labelEn;
+    const scopeLabel =
+      def.customScope === 'both'
+        ? 'Proj+App'
+        : def.customScope === 'app'
+          ? 'App'
+          : def.customScope === 'project'
+            ? 'Project'
+            : null;
 
     return (
       <div
@@ -115,6 +158,38 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
             : 'border-border hover:border-primary/60 hover:bg-primary-soft/50'
         }`}
       >
+        {def.isCustom && (
+          <div className="absolute left-1 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+            {def.customRecord && onEditCustomShape && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEditCustomShape(def.customRecord!, def.customScope ?? 'project');
+                }}
+                className="rounded bg-panel/90 p-0.5 text-muted hover:text-primary"
+                title="Edit Shape Kustom"
+                aria-label={`Edit ${label}`}
+              >
+                <Pencil className="h-2.5 w-2.5" />
+              </button>
+            )}
+            {onDeleteCustomShape && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteCustomShape(def.type, def.customScope ?? 'project');
+                }}
+                className="rounded bg-panel/90 p-0.5 text-muted hover:text-danger"
+                title="Hapus Shape Kustom"
+                aria-label={`Delete ${label}`}
+              >
+                <Trash2 className="h-2.5 w-2.5" />
+              </button>
+            )}
+          </div>
+        )}
         <button
           type="button"
           onClick={(e) => {
@@ -130,6 +205,11 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
         </button>
         <ShapeThumb def={def} />
         <span className="w-full truncate text-[11px] leading-tight">{label}</span>
+        {scopeLabel && (
+          <span className="rounded bg-primary-soft px-1 text-[9px] font-medium text-primary">
+            {scopeLabel}
+          </span>
+        )}
       </div>
     );
   };
@@ -183,9 +263,52 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
           </div>
         )}
 
+        {/* Custom Shapes (Project / Global App) */}
+        {(customDefs.length > 0 || !query.trim()) && (
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => toggleSection('custom')}
+                className="flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-muted hover:text-ink"
+              >
+                {collapsed.custom ? (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+                Custom ({customDefs.length})
+              </button>
+              {onOpenCustomShapeEditor && (
+                <button
+                  type="button"
+                  onClick={onOpenCustomShapeEditor}
+                  className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary-soft"
+                >
+                  + Baru
+                </button>
+              )}
+            </div>
+            {!collapsed.custom &&
+              (customDefs.length > 0 ? (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {customDefs.map(renderCard)}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenCustomShapeEditor}
+                  className="w-full truncate rounded-control border border-dashed border-border px-2 py-2 text-[11px] text-muted hover:border-primary hover:text-primary"
+                >
+                  + Buat Custom
+                </button>
+              ))}
+          </div>
+        )}
+
         {/* Categories ordered by active Diagram Mode */}
         {orderedCategories.map((catId) => {
-          const items = filtered.filter((d) => d.category === catId);
+          const items = builtinFiltered.filter((d) => d.category === catId);
           if (items.length === 0) return null;
           const isCollapsed = Boolean(collapsed[catId]) && !query.trim();
           return (

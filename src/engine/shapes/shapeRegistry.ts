@@ -1,6 +1,7 @@
 import {
   createDefaultPorts,
   type ContainerNode,
+  type CustomShapeRecord,
   type DiagramMode,
   type NodeStyle,
   type Port,
@@ -15,6 +16,10 @@ import {
   createDefaultErdEntityData,
 } from '@/engine/domains/erd';
 import { createDefaultSwimlaneData } from '@/engine/domains/swimlane';
+import {
+  buildCustomShapeOutline,
+  type CustomShapeFallbackData,
+} from '@/engine/shapes/customShapeStore';
 
 export type ShapeCategory =
   | 'general'
@@ -50,6 +55,12 @@ export interface ShapeDefinition {
   createPorts: () => Port[];
   buildIR: (w: number, h: number, cornerRadius?: number) => ShapePathIR;
   createInitialData?: () => Record<string, unknown>;
+  /** True for user-authored custom shapes */
+  isCustom?: boolean;
+  /** Storage scope indicator for Library UI */
+  customScope?: 'project' | 'app' | 'both';
+  /** Underlying editable record (vertices, pathD, ports) */
+  customRecord?: CustomShapeRecord;
 }
 
 function roundedRectPath(w: number, h: number, rRaw = 0): string {
@@ -1218,26 +1229,153 @@ const REGISTRY_MAP = new Map<string, ShapeDefinition>(
   SHAPE_DEFINITIONS.map((def) => [def.type, def])
 );
 
+const BUILTIN_SHAPE_TYPES = new Set<string>(SHAPE_DEFINITIONS.map((def) => def.type));
+let registryRevision = 0;
+
+export function getShapeRegistryRevision(): number {
+  return registryRevision;
+}
+
 /**
- * Dynamically registers a user-authored Custom Shape into the live registry (v1.2 Custom Shape Editor).
+ * Dynamically registers a user-authored Custom Shape into the live registry.
  */
 export function registerCustomShape(def: ShapeDefinition): void {
-  const existingIdx = SHAPE_DEFINITIONS.findIndex((d) => d.type === def.type);
+  const normalized: ShapeDefinition = BUILTIN_SHAPE_TYPES.has(def.type)
+    ? def
+    : { ...def, isCustom: true };
+  const existingIdx = SHAPE_DEFINITIONS.findIndex((d) => d.type === normalized.type);
   if (existingIdx >= 0) {
-    SHAPE_DEFINITIONS[existingIdx] = def;
+    SHAPE_DEFINITIONS[existingIdx] = normalized;
   } else {
-    SHAPE_DEFINITIONS.push(def);
+    SHAPE_DEFINITIONS.push(normalized);
   }
-  REGISTRY_MAP.set(def.type, def);
+  REGISTRY_MAP.set(normalized.type, normalized);
+  registryRevision += 1;
+}
+
+/**
+ * Removes a user-authored Custom Shape from the live registry (never deletes built-in shapes).
+ */
+export function unregisterCustomShape(shapeType: string): boolean {
+  if (BUILTIN_SHAPE_TYPES.has(shapeType)) return false;
+  const idx = SHAPE_DEFINITIONS.findIndex((d) => d.type === shapeType);
+  if (idx < 0) return false;
+  SHAPE_DEFINITIONS.splice(idx, 1);
+  REGISTRY_MAP.delete(shapeType);
+  registryRevision += 1;
+  return true;
+}
+
+export function getCustomShapeDefinitions(): ShapeDefinition[] {
+  return SHAPE_DEFINITIONS.filter((d) => Boolean(d.isCustom));
+}
+
+export function createDefinitionFromCustomRecord(
+  record: CustomShapeRecord,
+  scopeOverride?: 'project' | 'app' | 'both'
+): ShapeDefinition {
+  const fallback: CustomShapeFallbackData = {
+    pathD: record.pathD,
+    pathBoxW: record.pathBoxW ?? record.defaultW ?? 120,
+    pathBoxH: record.pathBoxH ?? record.defaultH ?? 96,
+    vertices: record.vertices ? record.vertices.map((v) => ({ ...v })) : undefined,
+    closed: record.closed !== false,
+  };
+  const savedPorts =
+    record.ports && record.ports.length > 0
+      ? record.ports.map((p) => ({ ...p }))
+      : createDefaultPorts();
+
+  return {
+    type: record.id,
+    category: 'general',
+    labelId: record.name || 'Custom Shape',
+    labelEn: record.name || 'Custom Shape',
+    defaultW: Math.max(40, record.defaultW || 120),
+    defaultH: Math.max(40, record.defaultH || 96),
+    defaultText: record.name || 'Custom',
+    defaultStyle: {
+      fill: record.fill || '#EEF0FF',
+      fillType: 'solid',
+      stroke: record.stroke || '#4F46E5',
+      strokeWidth: record.strokeWidth ?? 1.5,
+      strokeDash: 'solid',
+      opacity: 1,
+      cornerRadius: 0,
+    },
+    createPorts: () => savedPorts.map((p) => ({ ...p })),
+    buildIR: (w, h) => ({
+      outline: buildCustomShapeOutline(fallback, w, h),
+    }),
+    createInitialData: () => ({
+      customShapeFallback: structuredClone(fallback),
+    }),
+    isCustom: true,
+    customScope: scopeOverride ?? record.scope,
+    customRecord: structuredClone(record),
+  };
+}
+
+/**
+ * Synchronizes the live shape registry with both Project-scoped (`doc.customShapes`)
+ * and Global App-scoped custom shapes, removing stale custom definitions from previous documents.
+ */
+export function syncCustomShapesToRegistry(
+  projectShapes: CustomShapeRecord[] = [],
+  globalShapes: CustomShapeRecord[] = []
+): ShapeDefinition[] {
+  // Remove previous dynamic custom shapes that came from sync
+  for (let i = SHAPE_DEFINITIONS.length - 1; i >= 0; i--) {
+    const def = SHAPE_DEFINITIONS[i];
+    if (def.isCustom && !BUILTIN_SHAPE_TYPES.has(def.type)) {
+      SHAPE_DEFINITIONS.splice(i, 1);
+      REGISTRY_MAP.delete(def.type);
+    }
+  }
+
+  const projectMap = new Map<string, CustomShapeRecord>();
+  for (const r of projectShapes) projectMap.set(r.id, r);
+  const globalMap = new Map<string, CustomShapeRecord>();
+  for (const r of globalShapes) globalMap.set(r.id, r);
+
+  const allIds = new Set<string>([...globalMap.keys(), ...projectMap.keys()]);
+  const registered: ShapeDefinition[] = [];
+
+  for (const id of allIds) {
+    const inProj = projectMap.get(id);
+    const inGlob = globalMap.get(id);
+    const primary = inProj ?? inGlob!;
+    const scope: 'project' | 'app' | 'both' =
+      inProj && inGlob ? 'both' : inProj ? 'project' : 'app';
+    const def = createDefinitionFromCustomRecord(primary, scope);
+    SHAPE_DEFINITIONS.push(def);
+    REGISTRY_MAP.set(def.type, def);
+    registered.push(def);
+  }
+
+  registryRevision += 1;
+  return registered;
 }
 
 export function getShapeDefinition(shapeType: string): ShapeDefinition {
   return REGISTRY_MAP.get(shapeType) ?? REGISTRY_MAP.get('rect')!;
 }
 
-export function buildShapePathIR(shape: Pick<ShapeNode, 'shapeType' | 'w' | 'h' | 'style'>): ShapePathIR {
-  const def = getShapeDefinition(shape.shapeType);
-  return def.buildIR(shape.w, shape.h, shape.style.cornerRadius);
+export function buildShapePathIR(
+  shape: Pick<ShapeNode, 'shapeType' | 'w' | 'h' | 'style'> & {
+    data?: Record<string, unknown>;
+  }
+): ShapePathIR {
+  const registered = REGISTRY_MAP.get(shape.shapeType);
+  if (registered) {
+    return registered.buildIR(shape.w, shape.h, shape.style.cornerRadius);
+  }
+  // Safe fallback: if a custom shape was deleted from Library, existing canvas nodes stay intact!
+  const fallback = shape.data?.customShapeFallback as CustomShapeFallbackData | undefined;
+  if (fallback && (fallback.pathD || (fallback.vertices && fallback.vertices.length >= 2))) {
+    return { outline: buildCustomShapeOutline(fallback, shape.w, shape.h) };
+  }
+  return REGISTRY_MAP.get('rect')!.buildIR(shape.w, shape.h, shape.style.cornerRadius);
 }
 
 export function getShapesByCategory(category: ShapeCategory): ShapeDefinition[] {
@@ -1246,7 +1384,7 @@ export function getShapesByCategory(category: ShapeCategory): ShapeDefinition[] 
 
 export function searchShapes(query: string, lang: 'id' | 'en' = 'id'): ShapeDefinition[] {
   const q = query.trim().toLowerCase();
-  if (!q) return SHAPE_DEFINITIONS;
+  if (!q) return [...SHAPE_DEFINITIONS];
   return SHAPE_DEFINITIONS.filter(
     (d) =>
       d.type.toLowerCase().includes(q) ||
@@ -1276,7 +1414,7 @@ export function createShapeNodeFromDefinition(
     style: { ...def.defaultStyle },
     text: {
       content: def.defaultText,
-      fontFamily: 'Inter',
+      fontFamily: 'Inter, system-ui, sans-serif',
       fontSize: 13,
       color: '#1B1F27',
       alignH: 'center',

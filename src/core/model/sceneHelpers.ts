@@ -31,6 +31,32 @@ export interface FlattenedScene {
 }
 
 /**
+ * Deduplicates nodes sharing identical IDs within each page (defends against
+ * legacy corrupted saves or StrictMode double-mounts). Preserves the first occurrence.
+ */
+export function deduplicateDocumentNodes(doc: FlowForgeDocument): FlowForgeDocument {
+  let changed = false;
+  const nextPages = doc.pages.map((page) => {
+    const seen = new Set<string>();
+    let pageChanged = false;
+    const nextLayers = page.layers.map((layer) => {
+      const filtered = layer.nodes.filter((n) => {
+        if (seen.has(n.id)) {
+          pageChanged = true;
+          return false;
+        }
+        seen.add(n.id);
+        return true;
+      });
+      return filtered.length === layer.nodes.length ? layer : { ...layer, nodes: filtered };
+    });
+    if (pageChanged) changed = true;
+    return pageChanged ? { ...page, layers: nextLayers } : page;
+  });
+  return changed ? { ...doc, pages: nextPages } : doc;
+}
+
+/**
  * Builds a fast lookup and Quadtree spatial index for the active page.
  */
 export function buildFlattenedScene(doc: FlowForgeDocument): FlattenedScene {
@@ -48,6 +74,7 @@ export function buildFlattenedScene(doc: FlowForgeDocument): FlattenedScene {
   if (page) {
     for (const layer of page.layers) {
       for (const node of layer.nodes) {
+        if (nodeMap.has(node.id)) continue;
         nodeMap.set(node.id, node);
         nodeLayerMap.set(node.id, layer);
 

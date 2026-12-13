@@ -280,11 +280,13 @@ export function createApplyRelationPresetCommand(
     centerLabel?: string;
     fromMultiplicity?: string;
     toMultiplicity?: string;
-  }
+  },
+  coalesceKey?: string
 ): DocumentCommand {
   return {
     type: 'connector.applyPreset',
     label: 'Apply relation preset',
+    coalesceKey,
     apply(draft) {
       const page =
         draft.pages.find((p) => p.id === draft.activePageId) ?? draft.pages[0];
@@ -297,36 +299,54 @@ export function createApplyRelationPresetCommand(
           node.arrowEnd = preset.arrowEnd;
           if (preset.strokeDash) node.style.strokeDash = preset.strokeDash;
 
-          const labels: ConnectorLabel[] = [];
-          if (preset.fromMultiplicity) {
-            labels.push({
-              id: 'mult-from',
-              text: preset.fromMultiplicity,
-              t: 0.14,
-              background: true,
-            });
-          }
-          if (preset.centerLabel) {
-            labels.push({
-              id: 'lbl-center',
-              text: preset.centerLabel,
-              t: 0.5,
-              background: true,
-            });
-          }
-          if (preset.toMultiplicity) {
-            labels.push({
-              id: 'mult-to',
-              text: preset.toMultiplicity,
-              t: 0.86,
-              background: true,
-            });
-          }
           if (
             preset.fromMultiplicity !== undefined ||
             preset.centerLabel !== undefined ||
             preset.toMultiplicity !== undefined
           ) {
+            const existing = node.labels ?? [];
+            const prevFrom = existing.find((l) => l.t <= 0.25);
+            const prevCenter = existing.find((l) => l.t > 0.25 && l.t < 0.75);
+            const prevTo = existing.find((l) => l.t >= 0.75);
+
+            const nextFromText =
+              preset.fromMultiplicity !== undefined
+                ? preset.fromMultiplicity.trim()
+                : prevFrom?.text ?? '';
+            const nextCenterText =
+              preset.centerLabel !== undefined
+                ? preset.centerLabel.replace(/\r\n/g, '\n').trim()
+                : prevCenter?.text ?? '';
+            const nextToText =
+              preset.toMultiplicity !== undefined
+                ? preset.toMultiplicity.trim()
+                : prevTo?.text ?? '';
+
+            const labels: ConnectorLabel[] = [];
+            if (nextFromText) {
+              labels.push({
+                id: prevFrom?.id ?? 'mult-from',
+                text: nextFromText,
+                t: prevFrom?.t ?? 0.14,
+                background: prevFrom?.background ?? true,
+              });
+            }
+            if (nextCenterText) {
+              labels.push({
+                id: prevCenter?.id ?? 'lbl-center',
+                text: nextCenterText,
+                t: prevCenter?.t ?? 0.5,
+                background: prevCenter?.background ?? true,
+              });
+            }
+            if (nextToText) {
+              labels.push({
+                id: prevTo?.id ?? 'mult-to',
+                text: nextToText,
+                t: prevTo?.t ?? 0.86,
+                background: prevTo?.background ?? true,
+              });
+            }
             node.labels = labels;
           }
           return;

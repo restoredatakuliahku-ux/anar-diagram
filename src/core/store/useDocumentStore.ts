@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   createBlankDocument,
+  type AssetEntry,
   type DiagramNode,
   type FlowForgeDocument,
 } from '@/core/model/types';
@@ -11,6 +12,7 @@ import {
   type DocumentCommand,
   type HistoryState,
 } from '@/core/commands/command';
+import { deduplicateDocumentNodes } from '@/core/model/sceneHelpers';
 
 export interface DocumentStoreState {
   document: FlowForgeDocument;
@@ -20,6 +22,7 @@ export interface DocumentStoreState {
   undo: () => void;
   redo: () => void;
   replaceDocument: (doc: FlowForgeDocument) => void;
+  markClean: () => void;
 }
 
 const DEFAULT_MAX_HISTORY = 200;
@@ -61,10 +64,12 @@ export const useDocumentStore = create<DocumentStoreState>((set) => ({
 
   replaceDocument: (doc) =>
     set({
-      document: doc,
+      document: deduplicateDocumentNodes(doc),
       history: { past: [], future: [], maxSteps: DEFAULT_MAX_HISTORY },
       dirty: false,
     }),
+
+  markClean: () => set({ dirty: false }),
 }));
 
 export function createAddNodesCommand(nodes: DiagramNode[], label = 'Add nodes'): DocumentCommand {
@@ -76,7 +81,44 @@ export function createAddNodesCommand(nodes: DiagramNode[], label = 'Add nodes')
         draft.pages.find((p) => p.id === draft.activePageId) ?? draft.pages[0];
       const layer = page?.layers[0];
       if (!layer) return;
-      layer.nodes.push(...nodes);
+      const existingIds = new Set<string>();
+      for (const l of page.layers) {
+        for (const n of l.nodes) existingIds.add(n.id);
+      }
+      for (const node of nodes) {
+        if (existingIds.has(node.id)) continue;
+        existingIds.add(node.id);
+        layer.nodes.push(node);
+      }
+    },
+  };
+}
+
+export function createAddNodesWithAssetsCommand(
+  nodes: DiagramNode[],
+  assets: AssetEntry[],
+  label = 'Import asset'
+): DocumentCommand {
+  return {
+    type: 'nodes.addWithAssets',
+    label,
+    apply(draft) {
+      const page =
+        draft.pages.find((p) => p.id === draft.activePageId) ?? draft.pages[0];
+      const layer = page?.layers[0];
+      if (!layer || layer.locked) return;
+      for (const asset of assets) {
+        draft.assets[asset.hash] = asset;
+      }
+      const existingIds = new Set<string>();
+      for (const l of page.layers) {
+        for (const n of l.nodes) existingIds.add(n.id);
+      }
+      for (const node of nodes) {
+        if (existingIds.has(node.id)) continue;
+        existingIds.add(node.id);
+        layer.nodes.push(node);
+      }
     },
   };
 }

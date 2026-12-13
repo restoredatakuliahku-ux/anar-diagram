@@ -30,6 +30,32 @@ export interface AssetEntry {
   height?: number;
 }
 
+export type CustomShapeScope = 'project' | 'app';
+
+export interface CustomShapeVertex {
+  x: number;
+  y: number;
+  smooth?: boolean;
+}
+
+export interface CustomShapeRecord {
+  id: string;
+  name: string;
+  scope: CustomShapeScope;
+  defaultW: number;
+  defaultH: number;
+  fill: string;
+  stroke: string;
+  strokeWidth?: number;
+  vertices?: CustomShapeVertex[];
+  closed?: boolean;
+  pathD: string;
+  pathBoxW?: number;
+  pathBoxH?: number;
+  ports: Port[];
+  updatedAt: string;
+}
+
 export interface DiagramTheme {
   id: string;
   name: string;
@@ -225,6 +251,7 @@ export interface FlowForgeDocument {
   pages: Page[];
   theme: DiagramTheme;
   stylePresets?: StylePreset[];
+  customShapes?: CustomShapeRecord[];
   assets: Record<string, AssetEntry>;
   meta: DocumentMeta;
 }
@@ -301,7 +328,7 @@ export function createBlankDocument(title = 'Untitled Diagram'): FlowForgeDocume
     meta: {
       createdAt: now,
       updatedAt: now,
-      appVersion: '1.0.0',
+      appVersion: '1.1.0',
     },
   };
 }

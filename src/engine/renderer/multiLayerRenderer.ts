@@ -17,7 +17,10 @@ import {
   worldToScreen,
   type ViewportTransform,
 } from '@/engine/geometry/geometry';
-import { buildShapePathIR } from '@/engine/shapes/shapeRegistry';
+import {
+  buildShapePathIR,
+  getShapeRegistryRevision,
+} from '@/engine/shapes/shapeRegistry';
 import {
   getPortWorldPosition,
   getQuickCreateHandles,
@@ -45,6 +48,12 @@ import {
 import { getSwimlaneData } from '@/engine/domains/swimlane';
 import { layoutWrappedText } from '@/engine/text/textLayout';
 import { deriveGradientEndColor } from '@/engine/styling/stylePresets';
+import {
+  computeImageDrawRect,
+  getReadyShapeImage,
+  isImageShape,
+  type ImageFitMode,
+} from '@/engine/io/assetCache';
 import type {
   AlignmentGuideLine,
   SpacingGuideIndicator,
@@ -67,8 +76,129 @@ export interface OverlayRenderState {
   activeGuides: AlignmentGuideLine[];
   activeSpacings: SpacingGuideIndicator[];
   dropTargetContainerId?: string | null;
+  editingNodeId?: string | null;
   routedWaypoints?: Map<string, Point[]>;
   validateDangling: boolean;
+}
+
+function drawRoundedPillRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function wrapConnectorLabelLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxLineWidth: number
+): string[] {
+  const paragraphs = text.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+
+  for (const para of paragraphs) {
+    if (!para) {
+      out.push('');
+      continue;
+    }
+    if (ctx.measureText(para).width <= maxLineWidth) {
+      out.push(para);
+      continue;
+    }
+    const words = para.split(/\s+/);
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxLineWidth) {
+        current = candidate;
+      } else {
+        if (current) out.push(current);
+        // Break a single ultra-long token without spaces cleanly
+        if (ctx.measureText(word).width > maxLineWidth) {
+          let chunk = '';
+          for (const ch of word) {
+            if (chunk && ctx.measureText(chunk + ch).width > maxLineWidth) {
+              out.push(chunk);
+              chunk = ch;
+            } else {
+              chunk += ch;
+            }
+          }
+          current = chunk;
+        } else {
+          current = word;
+        }
+      }
+    }
+    if (current) out.push(current);
+  }
+
+  return out.length > 0 ? out : [''];
+}
+
+function drawConnectorLabelPill(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fontSizePx: number,
+  withBackground: boolean,
+  borderColor?: string,
+  bgColor = '#FFFFFF'
+): void {
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.font = `${fontSizePx}px Inter, system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const maxLineWidth = Math.max(110, fontSizePx * 15);
+  const lines = wrapConnectorLabelLines(ctx, text, maxLineWidth);
+  const lineH = Math.max(14, fontSizePx * 1.32);
+  let maxW = 0;
+  for (const line of lines) {
+    const w = ctx.measureText(line).width;
+    if (w > maxW) maxW = w;
+  }
+
+  const padX = Math.max(6, fontSizePx * 0.55);
+  const padY = Math.max(3, fontSizePx * 0.28);
+  const pillW = maxW + padX * 2;
+  const pillH = lines.length * lineH + padY * 2;
+
+  if (withBackground) {
+    ctx.globalAlpha = 1;
+    drawRoundedPillRect(ctx, x - pillW / 2, y - pillH / 2, pillW, pillH, 4);
+    ctx.fillStyle = bgColor;
+    ctx.fill();
+    if (borderColor) {
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+    }
+  }
+
+  ctx.fillStyle = '#1B1F27';
+  const startY = y - ((lines.length - 1) * lineH) / 2;
+  for (let i = 0; i < lines.length; i++) {
+    ctx.fillText(lines[i], x, startY + i * lineH + 0.5);
+  }
+  ctx.restore();
 }
 
 function getWorldViewportRect(
@@ -522,7 +652,9 @@ const MAX_PATH2D_CACHE = 512;
 const path2DCache = new Map<string, { outline: Path2D; details?: Path2D[] }>();
 
 function getCachedShapePaths(s: ShapeNode): { outline: Path2D; details?: Path2D[] } {
-  const key = `${s.shapeType}:${Math.round(s.w)}:${Math.round(s.h)}:${Math.round(s.style.cornerRadius ?? 0)}`;
+  const rev = getShapeRegistryRevision();
+  const hasFallback = Boolean((s.data as Record<string, unknown> | undefined)?.customShapeFallback);
+  const key = `${rev}:${hasFallback ? s.id : s.shapeType}:${Math.round(s.w)}:${Math.round(s.h)}:${Math.round(s.style.cornerRadius ?? 0)}`;
   const cached = path2DCache.get(key);
   if (cached) return cached;
 
@@ -542,7 +674,8 @@ function getCachedShapePaths(s: ShapeNode): { outline: Path2D; details?: Path2D[
 function drawRichWrappedText(
   ctx: CanvasRenderingContext2D,
   s: ShapeNode,
-  sketchMode: boolean
+  sketchMode: boolean,
+  knockoutBg?: string
 ): void {
   const txt = s.text;
   if (!txt?.content) return;
@@ -550,8 +683,10 @@ function drawRichWrappedText(
   const fontSize = txt.fontSize ?? 13;
   const weight = txt.fontWeight === 'bold' ? '700' : '400';
   const style = txt.fontStyle === 'italic' ? 'italic' : 'normal';
-  const family =
+  const rawFamily =
     txt.fontFamily ?? (sketchMode ? 'Caveat, cursive' : 'Inter, system-ui, sans-serif');
+  const family =
+    rawFamily === 'Inter' ? 'Inter, system-ui, sans-serif' : rawFamily;
   ctx.font = `${style} ${weight} ${fontSize}px ${family}`;
   ctx.fillStyle = txt.color ?? '#1B1F27';
 
@@ -600,6 +735,29 @@ function drawRichWrappedText(
     startY = s.h / 2 - padY - layout.totalHeight + layout.lineHeight / 2;
   } else {
     startY = -layout.totalHeight / 2 + layout.lineHeight / 2;
+  }
+
+  if (knockoutBg && layout.lines.some((l) => l.text.trim().length > 0)) {
+    let maxLineW = 0;
+    for (let i = 0; i < layout.lines.length; i++) {
+      const w = Math.min(maxW, ctx.measureText(layout.lines[i].text).width);
+      if (w > maxLineW) maxLineW = w;
+    }
+    const blockX =
+      alignH === 'left'
+        ? anchorX
+        : alignH === 'right'
+          ? anchorX - maxLineW
+          : anchorX - maxLineW / 2;
+    const blockTop = startY - layout.lineHeight / 2;
+    const blockH = layout.lines.length * layout.lineHeight;
+    ctx.save();
+    ctx.globalAlpha = 1;
+    drawRoundedPillRect(ctx, blockX - 6, blockTop - 3, maxLineW + 12, blockH + 6, 4);
+    ctx.fillStyle = knockoutBg;
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = txt.color ?? '#1B1F27';
   }
 
   for (let i = 0; i < layout.lines.length; i++) {
@@ -680,16 +838,14 @@ export function renderContentLayer(
   }
 
   // 1. Render culled shapes via Shared Path IR + Domain Structured Renderers
+  // (Defer `textbox` shapes to render ABOVE connectors so text placed on lines is never crossed out)
   const visibleIds = new Set(
     scene.spatialIndex.queryRect(viewRect).map((item) => item.id)
   );
   let visibleShapes = 0;
+  const deferredTextboxes: ShapeNode[] = [];
 
-  for (let i = 0; i < scene.shapes.length; i++) {
-    const s = scene.shapes[i];
-    if (!visibleIds.has(s.id)) continue;
-    visibleShapes++;
-
+  const drawShapeItem = (s: ShapeNode, knockoutBg?: string) => {
     const cx = s.x + s.w / 2;
     const cy = s.y + s.h / 2;
 
@@ -709,8 +865,9 @@ export function renderContentLayer(
 
     const cachedPaths = getCachedShapePaths(s);
     const outlinePath = cachedPaths.outline;
+    const isImg = isImageShape(s);
 
-    if (s.style.fill && s.style.fillType !== 'none') {
+    if (s.style.fill && s.style.fillType !== 'none' && s.style.fillType !== 'image' && s.style.fill !== 'transparent') {
       if (s.style.fillType === 'linear-gradient') {
         const grad = ctx.createLinearGradient(-s.w / 2, -s.h / 2, s.w / 2, s.h / 2);
         grad.addColorStop(0, s.style.fill);
@@ -732,6 +889,37 @@ export function renderContentLayer(
         ctx.fillStyle = s.style.fill;
       }
       ctx.fill(outlinePath);
+    }
+
+    if (isImg) {
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.clip(outlinePath);
+      const readyImg = getReadyShapeImage(s);
+      const fit = ((s.data as Record<string, unknown> | undefined)?.imageFit as ImageFitMode) ?? 'contain';
+      if (readyImg) {
+        const r = computeImageDrawRect(
+          s.w,
+          s.h,
+          readyImg.naturalWidth,
+          readyImg.naturalHeight,
+          fit
+        );
+        ctx.drawImage(readyImg, r.x, r.y, r.w, r.h);
+      } else {
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillRect(-s.w / 2, -s.h / 2, s.w, s.h);
+        if (drawText) {
+          ctx.fillStyle = '#94A3B8';
+          ctx.font = '11px Inter, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('Memuat gambar...', 0, 0, Math.max(12, s.w - 12));
+        }
+      }
+      ctx.restore();
     }
 
     ctx.shadowColor = 'transparent';
@@ -775,8 +963,26 @@ export function renderContentLayer(
       drawUmlClassContent(ctx, s, umlClassData, drawText);
     } else if (erdData) {
       drawErdEntityContent(ctx, s, erdData, drawText);
+    } else if (isImg) {
+      const imgData = s.data as Record<string, unknown> | undefined;
+      const showCaption = Boolean(imgData?.showCaption);
+      const caption =
+        (typeof imgData?.caption === 'string' && imgData.caption.trim()) ||
+        (typeof imgData?.fileName === 'string' ? imgData.fileName : '');
+      if (drawText && showCaption && caption) {
+        ctx.save();
+        ctx.fillStyle = s.text?.color ?? '#475569';
+        ctx.font = '11px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(caption, 0, s.h / 2 + 6, Math.max(40, s.w + 24));
+        ctx.restore();
+      }
+      if (drawText && s.text?.content && s.id !== editingNodeId) {
+        drawRichWrappedText(ctx, s, sketchMode, knockoutBg);
+      }
     } else if (drawText && s.id !== editingNodeId) {
-      drawRichWrappedText(ctx, s, sketchMode);
+      drawRichWrappedText(ctx, s, sketchMode, knockoutBg);
     }
 
     // Small link indicator badge if shape has pageLinkId or hyperlink
@@ -793,6 +999,17 @@ export function renderContentLayer(
     }
 
     ctx.restore();
+  };
+
+  for (let i = 0; i < scene.shapes.length; i++) {
+    const s = scene.shapes[i];
+    if (!visibleIds.has(s.id)) continue;
+    visibleShapes++;
+    if (s.shapeType === 'textbox') {
+      deferredTextboxes.push(s);
+      continue;
+    }
+    drawShapeItem(s);
   }
 
   // 1b. Render Sequence Activation Bars on top of lifeline stems
@@ -807,8 +1024,15 @@ export function renderContentLayer(
     }
   }
 
-  // 2. Render culled connectors with jumps, markers, labels, and UML syntax warnings
+  // 2. Render culled connectors (Pass 2a: lines & arrows, Pass 2b: ALL connector labels on top)
   let visibleConnectors = 0;
+  const visibleConnectorBounds: Rect[] = [];
+  const deferredConnectorLabels: Array<{
+    text: string;
+    x: number;
+    y: number;
+    withBg: boolean;
+  }> = [];
   const priorVisiblePolylines: Point[][] = [];
   const enableJumps = scene.connectors.length <= 200;
   ctx.lineCap = 'round';
@@ -841,6 +1065,12 @@ export function renderContentLayer(
     }
 
     visibleConnectors++;
+    visibleConnectorBounds.push({
+      x: cMinX - 16,
+      y: cMinY - 16,
+      w: cMaxX - cMinX + 32,
+      h: cMaxY - cMinY + 32,
+    });
     const dangling = validateDangling && isConnectorDangling(conn, scene.shapeMap);
     const umlIssue = validateUmlRelation(conn, scene.shapeMap);
     const strokeColor = umlIssue
@@ -890,25 +1120,49 @@ export function renderContentLayer(
       drawArrowMarker(ctx, tip, angle, conn.arrowStart, strokeColor, strokeWidth);
     }
 
-    if (viewport.zoom >= 0.4 && conn.labels && conn.labels.length > 0) {
-      ctx.setLineDash([]);
-      ctx.font = '12px Inter, system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+    if (
+      viewport.zoom >= 0.4 &&
+      conn.id !== editingNodeId &&
+      conn.labels &&
+      conn.labels.length > 0
+    ) {
       for (const lbl of conn.labels) {
         if (!lbl.text) continue;
         const pos = getPointAtRatio(pts, lbl.t);
-        const textW = ctx.measureText(lbl.text).width;
-        if (lbl.background !== false) {
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(pos.x - textW / 2 - 5, pos.y - 9, textW + 10, 18);
-        }
-        ctx.fillStyle = '#1B1F27';
-        ctx.fillText(lbl.text, pos.x, pos.y);
+        deferredConnectorLabels.push({
+          text: lbl.text,
+          x: pos.x,
+          y: pos.y,
+          withBg: lbl.background !== false,
+        });
       }
     }
 
     ctx.restore();
+  }
+
+  // 2b. Render ALL connector labels in a dedicated top pass so NO connector line can ever cross any label
+  for (const item of deferredConnectorLabels) {
+    drawConnectorLabelPill(ctx, item.text, item.x, item.y, 12, item.withBg);
+  }
+
+  // 2c. Render deferred `textbox` shapes ABOVE connectors; apply clean white text knockout
+  // when a transparent textbox overlaps a connector line (identical to connector labels like "Ya"/"Tidak")
+  for (const tb of deferredTextboxes) {
+    const isTransparent =
+      tb.style.fillType === 'none' || !tb.style.fill || tb.style.fill === 'transparent';
+    let overlapsConnector = false;
+    if (isTransparent && visibleConnectorBounds.length > 0) {
+      const aabb = getShapeAABB(tb);
+      overlapsConnector = visibleConnectorBounds.some(
+        (cb) =>
+          aabb.x <= cb.x + cb.w &&
+          aabb.x + aabb.w >= cb.x &&
+          aabb.y <= cb.y + cb.h &&
+          aabb.y + aabb.h >= cb.y
+      );
+    }
+    drawShapeItem(tb, overlapsConnector ? '#FFFFFF' : undefined);
   }
 
   ctx.restore();
@@ -1094,6 +1348,28 @@ export function renderOverlayLayer(
           }
           ctx.stroke();
           ctx.restore();
+
+          // Keep hovered connector labels clean & uncrossed above the hover highlight
+          if (
+            viewport.zoom >= 0.4 &&
+            hoveredConn.id !== overlay.editingNodeId &&
+            hoveredConn.labels &&
+            hoveredConn.labels.length > 0
+          ) {
+            const fontSizeScreen = Math.max(9, 12 * viewport.zoom);
+            for (const lbl of hoveredConn.labels) {
+              if (!lbl.text) continue;
+              const sp = worldToScreen(getPointAtRatio(res.points, lbl.t), viewport);
+              drawConnectorLabelPill(
+                ctx,
+                lbl.text,
+                sp.x,
+                sp.y,
+                fontSizeScreen,
+                lbl.background !== false
+              );
+            }
+          }
         }
       }
     }
@@ -1225,9 +1501,24 @@ export function renderOverlayLayer(
     }
     ctx.stroke();
 
+    // Compute label positions so midpoint dots don't clutter active labels
+    const activeLabels =
+      conn.id !== overlay.editingNodeId && conn.labels
+        ? conn.labels
+            .filter((l) => Boolean(l.text))
+            .map((l) => ({
+              label: l,
+              worldPos: getPointAtRatio(res.points, l.t),
+            }))
+        : [];
+
     // Segment midpoints (drag to insert waypoint)
     const mids = getConnectorSegmentMidpoints(res.points);
     for (const m of mids) {
+      const obscuredByLabel = activeLabels.some(
+        (al) => Math.hypot(m.point.x - al.worldPos.x, m.point.y - al.worldPos.y) < 22
+      );
+      if (obscuredByLabel) continue;
       const sp = worldToScreen(m.point, viewport);
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, 3.5, 0, Math.PI * 2);
@@ -1259,6 +1550,23 @@ export function renderOverlayLayer(
       ctx.strokeStyle = accent;
       ctx.lineWidth = 2;
       ctx.stroke();
+    }
+
+    // Re-render selected connector labels ABOVE the Layer 3 selection stroke so labels are never crossed out
+    if (viewport.zoom >= 0.4 && activeLabels.length > 0) {
+      const fontSizeScreen = Math.max(9, 12 * viewport.zoom);
+      for (const { label, worldPos } of activeLabels) {
+        const sp = worldToScreen(worldPos, viewport);
+        drawConnectorLabelPill(
+          ctx,
+          label.text,
+          sp.x,
+          sp.y,
+          fontSizeScreen,
+          label.background !== false,
+          primary
+        );
+      }
     }
     ctx.restore();
   }

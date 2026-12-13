@@ -1,5 +1,6 @@
 import type { DocumentCommand } from '@/core/commands/command';
 import type {
+  AssetEntry,
   DiagramTheme,
   FlowForgeDocument,
   Layer,
@@ -164,6 +165,18 @@ export function createUpdateShapeMetadataCommand(
           return;
         }
       }
+    },
+  };
+}
+
+export function createRenameDocumentCommand(title: string): DocumentCommand {
+  const nextTitle = title.trim();
+  return {
+    type: 'document.rename',
+    label: nextTitle ? `Rename document to "${nextTitle}"` : 'Rename document',
+    apply(draft) {
+      if (!nextTitle || draft.title === nextTitle) return;
+      draft.title = nextTitle;
     },
   };
 }
@@ -557,4 +570,50 @@ export function getPageSizePresetDimensions(
 
 export function isShapeNode(n: unknown): n is ShapeNode {
   return Boolean(n && typeof n === 'object' && (n as ShapeNode).kind === 'shape');
+}
+
+export interface ShapeImagePatch {
+  shapeType?: string;
+  w?: number;
+  h?: number;
+  aspectLocked?: boolean;
+  style?: Partial<NodeStyle>;
+  dataPatch?: Record<string, unknown>;
+  asset?: AssetEntry;
+}
+
+export function createUpdateShapeImageCommand(
+  shapeId: string,
+  patch: ShapeImagePatch,
+  label = 'Update image shape'
+): DocumentCommand {
+  return {
+    type: 'shape.image.update',
+    label,
+    apply(draft) {
+      const page =
+        draft.pages.find((p) => p.id === draft.activePageId) ?? draft.pages[0];
+      if (!page) return;
+      if (patch.asset) {
+        draft.assets[patch.asset.hash] = patch.asset;
+      }
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        const node = layer.nodes.find((n) => n.id === shapeId);
+        if (node && node.kind === 'shape' && !node.locked) {
+          if (patch.shapeType !== undefined) node.shapeType = patch.shapeType;
+          if (patch.w !== undefined) node.w = Math.max(24, patch.w);
+          if (patch.h !== undefined) node.h = Math.max(24, patch.h);
+          if (patch.aspectLocked !== undefined) node.aspectLocked = patch.aspectLocked;
+          if (patch.style) {
+            node.style = { ...node.style, ...patch.style };
+          }
+          if (patch.dataPatch) {
+            node.data = { ...(node.data ?? {}), ...patch.dataPatch };
+          }
+          return;
+        }
+      }
+    },
+  };
 }

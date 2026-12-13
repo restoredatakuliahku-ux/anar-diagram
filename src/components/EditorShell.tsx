@@ -36,15 +36,19 @@ import {
   Magnet,
   Map as MapIcon,
   Maximize2,
+  Minus,
   Monitor,
   Moon,
+  MoreHorizontal,
   MousePointer2,
   PanelLeft,
   PanelRight,
+  Pencil,
   Plus,
   Redo2,
   Route,
   Save,
+  SaveAll,
   Search,
   Sparkles,
   Spline,
@@ -55,10 +59,12 @@ import {
   Ungroup,
   Unlock,
   Wand2,
+  X,
   Zap,
 } from 'lucide-react';
 import {
   createAddNodesCommand,
+  createAddNodesWithAssetsCommand,
   useDocumentStore,
 } from '@/core/store/useDocumentStore';
 import { useEditorStore, type UiThemeMode } from '@/core/store/useEditorStore';
@@ -87,6 +93,9 @@ import {
 } from '@/engine/layout/autoLayout';
 import {
   createAddPageCommand,
+  createDeletePageCommand,
+  createRenameDocumentCommand,
+  createRenamePageCommand,
   createSwitchPageCommand,
 } from '@/core/commands/pageLayerCommands';
 import {
@@ -96,6 +105,7 @@ import {
 import type {
   ConnectorNode,
   ContainerNode,
+  CustomShapeRecord,
   DiagramMode,
   ShapeNode,
 } from '@/core/model/types';
@@ -104,7 +114,16 @@ import {
   createShapeNodeFromDefinition,
   DIAGRAM_MODE_CONFIGS,
   SHAPE_DEFINITIONS,
+  syncCustomShapesToRegistry,
 } from '@/engine/shapes/shapeRegistry';
+import {
+  createDeleteProjectCustomShapeCommand,
+  createUpsertProjectCustomShapeCommand,
+  deleteGlobalCustomShape,
+  loadGlobalCustomShapes,
+  upsertGlobalCustomShape,
+} from '@/engine/shapes/customShapeStore';
+import type { CustomShapeSaveTarget } from '@/components/CustomShapeEditorModal';
 import { createStressBenchmarkDocument } from '@/engine/benchmarkFixture';
 import {
   clamp,
@@ -164,6 +183,14 @@ import {
   parseCustomSvgShape,
 } from '@/engine/io/importSanitizer';
 import {
+  collectDocumentAssetBlobs,
+  computeFittedImageSize,
+  hydrateDocumentAssets,
+  mimeTypeToExtension,
+  probeImageDimensions,
+  registerAssetBytes,
+} from '@/engine/io/assetCache';
+import {
   clearAutosaveSession,
   downloadBytes,
   loadAutosaveSession,
@@ -172,6 +199,13 @@ import {
   upsertRecentFile,
   type AutosaveEntry,
 } from '@/engine/io/persistenceService';
+import {
+  buildSuggestedFfdFilename,
+  clearActiveFileBinding,
+  openProjectFileWithPicker,
+  saveProjectBytes,
+  setActiveFileBinding,
+} from '@/engine/io/fileSessionService';
 import type { FlowForgeDocument } from '@/core/model/types';
 
 let idCounter = 1;
@@ -189,6 +223,7 @@ export const EditorShell: React.FC = () => {
   const undo = useDocumentStore((s) => s.undo);
   const redo = useDocumentStore((s) => s.redo);
   const replaceDocument = useDocumentStore((s) => s.replaceDocument);
+  const markClean = useDocumentStore((s) => s.markClean);
 
   const selectedIds = useEditorStore((s) => s.selectedIds);
   const activeTool = useEditorStore((s) => s.activeTool);
@@ -198,6 +233,7 @@ export const EditorShell: React.FC = () => {
   const uiThemeMode = useEditorStore((s) => s.uiThemeMode);
   const uiScale = useEditorStore((s) => s.uiScale);
   const showMinimap = useEditorStore((s) => s.showMinimap);
+  const editingNodeId = useEditorStore((s) => s.editingNodeId);
   const toastMessage = useEditorStore((s) => s.toastMessage);
 
   const setSelection = useEditorStore((s) => s.setSelection);
@@ -210,6 +246,7 @@ export const EditorShell: React.FC = () => {
   const setUiThemeMode = useEditorStore((s) => s.setUiThemeMode);
   const setUiScale = useEditorStore((s) => s.setUiScale);
   const setShowMinimap = useEditorStore((s) => s.setShowMinimap);
+  const setEditingNodeId = useEditorStore((s) => s.setEditingNodeId);
   const showToast = useEditorStore((s) => s.showToast);
 
   const [systemDark, setSystemDark] = useState(
@@ -228,12 +265,30 @@ export const EditorShell: React.FC = () => {
   const [helpOpen, setHelpOpen] = useState(false);
   const [powerToolsOpen, setPowerToolsOpen] = useState(false);
   const [customShapeOpen, setCustomShapeOpen] = useState(false);
+  const [editingCustomShape, setEditingCustomShape] = useState<{
+    record: CustomShapeRecord;
+    scope: CustomShapeSaveTarget;
+  } | null>(null);
+  const [globalCustomShapes, setGlobalCustomShapes] = useState<CustomShapeRecord[]>(() =>
+    loadGlobalCustomShapes()
+  );
   const [libraryVersion, setLibraryVersion] = useState(0);
   const [recoveryEntry, setRecoveryEntry] = useState<AutosaveEntry | null>(null);
   const [lastAutosaveAt, setLastAutosaveAt] = useState<string | null>(null);
+  const [currentFileName, setCurrentFileName] = useState<string | null>(null);
+  const [saveAsModalOpen, setSaveAsModalOpen] = useState(false);
+  const [saveAsFilenameDraft, setSaveAsFilenameDraft] = useState('');
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [editingDocTitle, setEditingDocTitle] = useState(false);
+  const [docTitleDraft, setDocTitleDraft] = useState('');
+  const [editingPageId, setEditingPageId] = useState<string | null>(null);
+  const [pageNameDraft, setPageNameDraft] = useState('');
+  const [fileDropActive, setFileDropActive] = useState(false);
 
   const openFileInputRef = useRef<HTMLInputElement | null>(null);
   const importAssetInputRef = useRef<HTMLInputElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const fileDropDepthRef = useRef(0);
 
   const [telemetry, setTelemetry] = useState<
     ContentRenderTelemetry & { workerRouteMs: number | null }
@@ -276,6 +331,58 @@ export const EditorShell: React.FC = () => {
       : null;
   const anySelectedLocked = selectedShapes.some((s) => s.locked);
 
+  const lastUndoLabel = history.past[history.past.length - 1]?.label;
+  const nextRedoLabel = history.future[history.future.length - 1]?.label;
+  const undoTooltip = lastUndoLabel
+    ? `${t('toolbar.undo')}: ${lastUndoLabel} (Ctrl+Z)`
+    : `${t('toolbar.undo')} (Ctrl+Z)`;
+  const redoTooltip = nextRedoLabel
+    ? `${t('toolbar.redo')}: ${nextRedoLabel} (Ctrl+Y)`
+    : `${t('toolbar.redo')} (Ctrl+Y)`;
+
+  const contextualHint = useMemo(() => {
+    if (selectedIds.length > 1) return t('status.hintMulti');
+    if (selectedConnector) return t('status.hintConnector');
+    if (selectedContainer) return t('status.hintContainer');
+    if (singleShape) return t('status.hintShape');
+    return t('status.hintEmpty');
+  }, [selectedIds.length, selectedConnector, selectedContainer, singleShape, t]);
+
+  // Close More popover on outside click
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [moreMenuOpen]);
+
+  const commitDocTitle = useCallback(
+    (rawTitle?: string) => {
+      const value = (rawTitle ?? docTitleDraft).trim();
+      setEditingDocTitle(false);
+      if (value && value !== doc.title) {
+        dispatch(createRenameDocumentCommand(value));
+      }
+    },
+    [docTitleDraft, doc.title, dispatch]
+  );
+
+  const commitPageRename = useCallback(
+    (pageId: string, rawName?: string) => {
+      const value = (rawName ?? pageNameDraft).trim();
+      setEditingPageId(null);
+      const pg = doc.pages.find((p) => p.id === pageId);
+      if (value && pg && value !== pg.name) {
+        dispatch(createRenamePageCommand(pageId, value));
+      }
+    },
+    [pageNameDraft, doc.pages, dispatch]
+  );
+
   // Sync system dark preference & root dark class + UI Scale (100%-150%)
   useEffect(() => {
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -308,10 +415,11 @@ export const EditorShell: React.FC = () => {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Seed initial starter flowchart on empty first page
+  // Seed initial starter flowchart once on truly empty initial document (StrictMode-safe & clean dirty=false)
   useEffect(() => {
-    const nodes = doc.pages[0]?.layers[0]?.nodes ?? [];
-    if (nodes.length > 0 || doc.pages.length > 1) return;
+    const liveDoc = useDocumentStore.getState().document;
+    const firstLayer = liveDoc.pages[0]?.layers[0];
+    if (!firstLayer || firstLayer.nodes.length > 0 || liveDoc.pages.length > 1) return;
 
     const s1 = createShapeNodeFromDefinition('terminator', 'start-1', 160, 160);
     s1.text = { ...s1.text, content: 'Start' };
@@ -322,57 +430,67 @@ export const EditorShell: React.FC = () => {
     const s4 = createShapeNodeFromDefinition('database', 'db-1', 390, 340);
     s4.text = { ...s4.text, content: 'Log DB' };
 
-    dispatch(
-      createAddNodesCommand(
-        [
-          s1,
-          s2,
-          s3,
-          s4,
-          {
-            id: 'conn-1',
-            kind: 'connector',
-            from: { kind: 'port', shapeId: 'start-1', portId: 'e' },
-            to: { kind: 'port', shapeId: 'decision-1', portId: 'w' },
-            routing: 'orthogonal',
-            waypoints: [],
-            jumpStyle: 'arc',
-            style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'solid' },
-            arrowStart: 'none',
-            arrowEnd: 'arrow',
-            labels: [],
-          },
-          {
-            id: 'conn-2',
-            kind: 'connector',
-            from: { kind: 'port', shapeId: 'decision-1', portId: 'e' },
-            to: { kind: 'port', shapeId: 'process-1', portId: 'w' },
-            routing: 'orthogonal',
-            waypoints: [],
-            jumpStyle: 'arc',
-            style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'solid' },
-            arrowStart: 'none',
-            arrowEnd: 'arrow',
-            labels: [{ id: 'l-ya', text: 'Ya', t: 0.5, background: true }],
-          },
-          {
-            id: 'conn-3',
-            kind: 'connector',
-            from: { kind: 'port', shapeId: 'decision-1', portId: 's' },
-            to: { kind: 'port', shapeId: 'db-1', portId: 'n' },
-            routing: 'orthogonal',
-            waypoints: [],
-            jumpStyle: 'arc',
-            style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'dashed' },
-            arrowStart: 'none',
-            arrowEnd: 'arrow',
-            labels: [{ id: 'l-tidak', text: 'Tidak', t: 0.5, background: true }],
-          },
-        ],
-        'Seed starter flowchart'
-      )
-    );
-  }, [doc.pages, dispatch]);
+    const starterNodes = [
+      s1,
+      s2,
+      s3,
+      s4,
+      {
+        id: 'conn-1',
+        kind: 'connector' as const,
+        from: { kind: 'port' as const, shapeId: 'start-1', portId: 'e' },
+        to: { kind: 'port' as const, shapeId: 'decision-1', portId: 'w' },
+        routing: 'orthogonal' as const,
+        waypoints: [],
+        jumpStyle: 'arc' as const,
+        style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'solid' as const },
+        arrowStart: 'none',
+        arrowEnd: 'arrow',
+        labels: [],
+      },
+      {
+        id: 'conn-2',
+        kind: 'connector' as const,
+        from: { kind: 'port' as const, shapeId: 'decision-1', portId: 'e' },
+        to: { kind: 'port' as const, shapeId: 'process-1', portId: 'w' },
+        routing: 'orthogonal' as const,
+        waypoints: [],
+        jumpStyle: 'arc' as const,
+        style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'solid' as const },
+        arrowStart: 'none',
+        arrowEnd: 'arrow',
+        labels: [{ id: 'l-ya', text: 'Ya', t: 0.5, background: true }],
+      },
+      {
+        id: 'conn-3',
+        kind: 'connector' as const,
+        from: { kind: 'port' as const, shapeId: 'decision-1', portId: 's' },
+        to: { kind: 'port' as const, shapeId: 'db-1', portId: 'n' },
+        routing: 'orthogonal' as const,
+        waypoints: [],
+        jumpStyle: 'arc' as const,
+        style: { stroke: '#64748B', strokeWidth: 1.5, strokeDash: 'dashed' as const },
+        arrowStart: 'none',
+        arrowEnd: 'arrow',
+        labels: [{ id: 'l-tidak', text: 'Tidak', t: 0.5, background: true }],
+      },
+    ];
+
+    const seeded: FlowForgeDocument = {
+      ...liveDoc,
+      pages: liveDoc.pages.map((pg, pi) =>
+        pi !== 0
+          ? pg
+          : {
+              ...pg,
+              layers: pg.layers.map((ly, li) =>
+                li !== 0 ? ly : { ...ly, nodes: starterNodes }
+              ),
+            }
+      ),
+    };
+    replaceDocument(seeded);
+  }, [replaceDocument]);
 
   const handleInsertShapeAtCenter = useCallback(
     (shapeType: string) => {
@@ -475,6 +593,88 @@ export const EditorShell: React.FC = () => {
     [setViewport]
   );
 
+  // Sync Project-scoped (`doc.customShapes`) + Global App custom shapes into live registry
+  useEffect(() => {
+    syncCustomShapesToRegistry(doc.customShapes ?? [], globalCustomShapes);
+    setLibraryVersion((v) => v + 1);
+  }, [doc.customShapes, globalCustomShapes]);
+
+  const handleSaveCustomShape = useCallback(
+    (
+      record: CustomShapeRecord,
+      targetScope: CustomShapeSaveTarget,
+      insertOnCanvas: boolean
+    ) => {
+      let nextGlobal = globalCustomShapes;
+      const inProject = targetScope === 'project' || targetScope === 'both';
+      const inApp = targetScope === 'app' || targetScope === 'both';
+
+      if (inApp) {
+        nextGlobal = upsertGlobalCustomShape(record);
+        setGlobalCustomShapes(nextGlobal);
+      } else if (editingCustomShape && (editingCustomShape.scope === 'app' || editingCustomShape.scope === 'both')) {
+        // User moved shape out of Global App into Project-only
+        nextGlobal = deleteGlobalCustomShape(record.id);
+        setGlobalCustomShapes(nextGlobal);
+      }
+
+      if (inProject) {
+        dispatch(createUpsertProjectCustomShapeCommand(record));
+      } else if (doc.customShapes?.some((s) => s.id === record.id)) {
+        // User moved shape out of Project into Global App-only
+        dispatch(createDeleteProjectCustomShapeCommand(record.id));
+      }
+
+      // Immediately sync registry so `handleInsertShapeAtCenter` finds the brand-new shape right away
+      const nextProject = inProject
+        ? [
+            ...(doc.customShapes ?? []).filter((s) => s.id !== record.id),
+            { ...record, scope: 'project' as const },
+          ]
+        : (doc.customShapes ?? []).filter((s) => s.id !== record.id);
+      syncCustomShapesToRegistry(nextProject, nextGlobal);
+      setLibraryVersion((v) => v + 1);
+
+      const scopeText =
+        targetScope === 'both'
+          ? 'Project & Aplikasi'
+          : targetScope === 'app'
+            ? 'Aplikasi Global'
+            : 'Project ini';
+      showToast(`Shape "${record.name}" disimpan ke ${scopeText}`);
+
+      if (insertOnCanvas) {
+        handleInsertShapeAtCenter(record.id);
+      }
+    },
+    [
+      globalCustomShapes,
+      editingCustomShape,
+      doc.customShapes,
+      dispatch,
+      showToast,
+      handleInsertShapeAtCenter,
+    ]
+  );
+
+  const handleDeleteCustomShape = useCallback(
+    (shapeId: string, scope: CustomShapeSaveTarget) => {
+      let nextGlobal = globalCustomShapes;
+      if (scope === 'app' || scope === 'both') {
+        nextGlobal = deleteGlobalCustomShape(shapeId);
+        setGlobalCustomShapes(nextGlobal);
+      }
+      if (scope === 'project' || scope === 'both' || doc.customShapes?.some((s) => s.id === shapeId)) {
+        dispatch(createDeleteProjectCustomShapeCommand(shapeId));
+      }
+      const nextProject = (doc.customShapes ?? []).filter((s) => s.id !== shapeId);
+      syncCustomShapesToRegistry(nextProject, nextGlobal);
+      setLibraryVersion((v) => v + 1);
+      showToast('Shape kustom dihapus dari Library (shape di kanvas tetap aman)');
+    },
+    [globalCustomShapes, doc.customShapes, dispatch, showToast]
+  );
+
   const handleLoadBenchmark = useCallback(() => {
     clearSelection();
     replaceDocument(createStressBenchmarkDocument(2000, 3000));
@@ -524,7 +724,19 @@ export const EditorShell: React.FC = () => {
   }, [doc, dirty]);
 
   const handleLoadDocument = useCallback(
-    (nextDoc: FlowForgeDocument, filePath?: string) => {
+    (
+      nextDoc: FlowForgeDocument,
+      filePath?: string,
+      assetBlobs: Record<string, Uint8Array> = {},
+      preserveBinding = false
+    ) => {
+      if (!preserveBinding) {
+        clearActiveFileBinding();
+        setCurrentFileName(filePath ?? null);
+      } else if (filePath) {
+        setCurrentFileName(filePath);
+      }
+      hydrateDocumentAssets(nextDoc, assetBlobs);
       clearSelection();
       replaceDocument(nextDoc);
       setViewport({ offsetX: 60, offsetY: 48, zoom: 1 });
@@ -536,32 +748,82 @@ export const EditorShell: React.FC = () => {
     [clearSelection, replaceDocument, setViewport, showToast]
   );
 
-  const handleSaveFfd = useCallback(async () => {
-    const zipBytes = packFfdArchive(doc);
-    const filename = `${(doc.title || 'flowforge-diagram')
-      .toLowerCase()
-      .replace(/[^a-z0-9-_]+/g, '-')}.ffd`;
+  // Warn before closing tab/window with unsaved edits (Visio / Word style)
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!dirty) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
+
+  const handleSaveFfd = useCallback(
+    async (forceSaveAs = false) => {
+      try {
+        const assetBlobs = collectDocumentAssetBlobs(doc);
+        const zipBytes = packFfdArchive(doc, assetBlobs);
+        const result = await saveProjectBytes(zipBytes, doc.title, forceSaveAs);
+
+        if (result.status === 'cancelled') {
+          return;
+        }
+        if (result.status === 'needs-fallback-dialog') {
+          setSaveAsFilenameDraft(
+            currentFileName || buildSuggestedFfdFilename(doc.title)
+          );
+          setSaveAsModalOpen(true);
+          return;
+        }
+
+        const savedName = result.fileName || buildSuggestedFfdFilename(doc.title);
+        setCurrentFileName(savedName);
+        markClean();
+        await upsertRecentFile(savedName, doc.title, JSON.stringify(doc));
+        await clearAutosaveSession(doc.id);
+        setRecoveryEntry(null);
+        showToast(
+          result.inPlace
+            ? `Perubahan disimpan ke ${savedName}`
+            : `Tersimpan di ${savedName}`
+        );
+      } catch (err) {
+        showToast(
+          `Gagal menyimpan: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    },
+    [doc, currentFileName, markClean, showToast]
+  );
+
+  const handleConfirmFallbackSaveAs = useCallback(async () => {
+    const raw = saveAsFilenameDraft.trim() || buildSuggestedFfdFilename(doc.title);
+    const filename = raw.toLowerCase().endsWith('.ffd') ? raw : `${raw}.ffd`;
+    const assetBlobs = collectDocumentAssetBlobs(doc);
+    const zipBytes = packFfdArchive(doc, assetBlobs);
     downloadBytes(zipBytes, filename, 'application/zip');
+    setActiveFileBinding({ kind: 'virtual', name: filename });
+    setCurrentFileName(filename);
+    markClean();
     await upsertRecentFile(filename, doc.title, JSON.stringify(doc));
     await clearAutosaveSession(doc.id);
     setRecoveryEntry(null);
+    setSaveAsModalOpen(false);
     showToast(`Tersimpan sebagai ${filename}`);
-  }, [doc, showToast]);
+  }, [saveAsFilenameDraft, doc, markClean, showToast]);
 
-  const handleOpenFileChange = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
+  const processOpenedFile = useCallback(
+    async (file: File, preserveBinding = false) => {
       try {
         if (file.name.toLowerCase().endsWith('.json')) {
           const text = await file.text();
           const parsed = migrateDocumentSchema(JSON.parse(text));
-          handleLoadDocument(parsed, file.name);
+          handleLoadDocument(parsed, file.name, {}, false);
         } else {
           const bytes = new Uint8Array(await file.arrayBuffer());
-          const { document: unpacked } = unpackFfdArchive(bytes);
-          handleLoadDocument(unpacked, file.name);
+          const { document: unpacked, assetBlobs } = unpackFfdArchive(bytes);
+          handleLoadDocument(unpacked, file.name, assetBlobs, preserveBinding);
         }
       } catch (err) {
         showToast(
@@ -572,41 +834,143 @@ export const EditorShell: React.FC = () => {
     [handleLoadDocument, showToast]
   );
 
-  const handleImportAssetChange = useCallback(
+  const handleTriggerOpenFile = useCallback(async () => {
+    try {
+      const picked = await openProjectFileWithPicker();
+      if (picked.status === 'cancelled') return;
+      if (picked.status === 'opened' && picked.file) {
+        await processOpenedFile(picked.file, Boolean(picked.binding));
+        return;
+      }
+    } catch (err) {
+      showToast(
+        `Gagal membuka dialog file: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    openFileInputRef.current?.click();
+  }, [processOpenedFile, showToast]);
+
+  const handleOpenFileChange = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       e.target.value = '';
       if (!file) return;
+      await processOpenedFile(file, false);
+    },
+    [processOpenedFile]
+  );
+
+  const importAssetFile = useCallback(
+    async (file: File, targetWorld?: { x: number; y: number }) => {
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const hash = computeContentHash(bytes);
-        const cx = (stageSizeRef.current.width / 2 - viewport.offsetX) / viewport.zoom;
-        const cy = (stageSizeRef.current.height / 2 - viewport.offsetY) / viewport.zoom;
-        const id = nextNodeId('imp');
+        const cx =
+          targetWorld?.x ??
+          (stageSizeRef.current.width / 2 - viewport.offsetX) / viewport.zoom;
+        const cy =
+          targetWorld?.y ??
+          (stageSizeRef.current.height / 2 - viewport.offsetY) / viewport.zoom;
+        const id = nextNodeId('img');
 
         if (file.name.toLowerCase().endsWith('.svg') || file.type === 'image/svg+xml') {
           const rawSvg = await file.text();
           const parsed = parseCustomSvgShape(rawSvg);
+          const svgBytes = new TextEncoder().encode(parsed.sanitizedSvg);
+          const hash = computeContentHash(svgBytes);
+          const cached = registerAssetBytes(
+            hash,
+            svgBytes,
+            'image/svg+xml',
+            parsed.width,
+            parsed.height
+          );
+          const fitted = computeFittedImageSize(parsed.width, parsed.height, 280);
           const node = createShapeNodeFromDefinition('rounded', id, cx, cy);
-          node.w = parsed.width;
-          node.h = parsed.height;
-          node.text = { ...node.text, content: file.name.replace(/\.svg$/i, '') };
+          node.w = fitted.w;
+          node.h = fitted.h;
+          node.x = Math.round(cx - fitted.w / 2);
+          node.y = Math.round(cy - fitted.h / 2);
+          node.aspectLocked = true;
+          node.style = {
+            ...node.style,
+            fill: 'transparent',
+            fillType: 'image',
+            stroke: 'transparent',
+            strokeWidth: 0,
+            cornerRadius: 0,
+          };
+          node.text = { ...node.text, content: '' };
           node.data = {
+            domain: 'image',
+            imageAssetHash: hash,
             importedSvgHash: hash,
+            imageDataUrl: cached.dataUrl,
+            mimeType: 'image/svg+xml',
+            naturalWidth: parsed.width,
+            naturalHeight: parsed.height,
+            imageFit: 'contain',
+            fileName: file.name,
+            showCaption: false,
             customPaths: parsed.pathStrings,
           };
-          dispatch(createAddNodesCommand([node], 'Import SVG shape'));
+          const assetEntry = {
+            hash,
+            mimeType: 'image/svg+xml',
+            path: `assets/${hash}.svg`,
+            byteSize: svgBytes.byteLength,
+            width: parsed.width,
+            height: parsed.height,
+          };
+          dispatch(createAddNodesWithAssetsCommand([node], [assetEntry], 'Import SVG'));
           setSelection([id]);
           showToast(`SVG "${file.name}" diimpor (ter-sanitasi)`);
         } else {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const mimeType = file.type || 'image/png';
+          const hash = computeContentHash(bytes);
+          const cached = registerAssetBytes(hash, bytes, mimeType);
+          const nat = await probeImageDimensions(cached.dataUrl);
+          cached.width = nat.width;
+          cached.height = nat.height;
+          const fitted = computeFittedImageSize(nat.width, nat.height, 320);
+
           const node = createShapeNodeFromDefinition('rect', id, cx, cy);
-          node.w = 180;
-          node.h = 120;
-          node.text = { ...node.text, content: file.name };
-          node.data = { imageAssetHash: hash, mimeType: file.type };
-          dispatch(createAddNodesCommand([node], 'Import image'));
+          node.w = fitted.w;
+          node.h = fitted.h;
+          node.x = Math.round(cx - fitted.w / 2);
+          node.y = Math.round(cy - fitted.h / 2);
+          node.aspectLocked = true;
+          node.style = {
+            ...node.style,
+            fill: 'transparent',
+            fillType: 'image',
+            stroke: '#CBD5E1',
+            strokeWidth: 1,
+            cornerRadius: 6,
+          };
+          node.text = { ...node.text, content: '' };
+          node.data = {
+            domain: 'image',
+            imageAssetHash: hash,
+            imageDataUrl: cached.dataUrl,
+            mimeType,
+            naturalWidth: nat.width,
+            naturalHeight: nat.height,
+            imageFit: 'contain',
+            fileName: file.name || 'image.png',
+            showCaption: false,
+          };
+          const ext = mimeTypeToExtension(mimeType);
+          const assetEntry = {
+            hash,
+            mimeType,
+            path: `assets/${hash}.${ext}`,
+            byteSize: bytes.byteLength,
+            width: nat.width,
+            height: nat.height,
+          };
+          dispatch(createAddNodesWithAssetsCommand([node], [assetEntry], 'Import image'));
           setSelection([id]);
-          showToast(`Gambar "${file.name}" diimpor`);
+          showToast(`Gambar "${file.name || 'clipboard'}" (${nat.width}×${nat.height}) diimpor`);
         }
       } catch (err) {
         showToast(`Impor gagal: ${err instanceof Error ? err.message : String(err)}`);
@@ -615,12 +979,45 @@ export const EditorShell: React.FC = () => {
     [viewport, dispatch, setSelection, showToast]
   );
 
+  const handleImportAssetChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      await importAssetFile(file);
+    },
+    [importAssetFile]
+  );
+
+  // Support Ctrl+V pasting screenshots / image files directly from OS clipboard onto canvas
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void importAssetFile(file);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [importAssetFile]);
+
   // Command Palette items (Actions + 41 Shapes + All Pages)
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const lang = i18n.language === 'en' ? 'en' : 'id';
     const actions: PaletteItem[] = [
-      { id: 'act-save', group: 'action', label: 'Save .ffd Archive', shortcut: 'Ctrl+S', onSelect: () => void handleSaveFfd() },
-      { id: 'act-open', group: 'action', label: 'Open .ffd / .json File', shortcut: 'Ctrl+O', onSelect: () => openFileInputRef.current?.click() },
+      { id: 'act-save', group: 'action', label: 'Save (.ffd)', shortcut: 'Ctrl+S', onSelect: () => void handleSaveFfd(false) },
+      { id: 'act-save-as', group: 'action', label: 'Save As (.ffd)...', shortcut: 'Ctrl+Shift+S', onSelect: () => void handleSaveFfd(true) },
+      { id: 'act-open', group: 'action', label: 'Open .ffd / .json File', shortcut: 'Ctrl+O', onSelect: () => void handleTriggerOpenFile() },
       { id: 'act-export', group: 'action', label: 'Export SVG / PNG / PDF', shortcut: 'Ctrl+E', onSelect: () => setExportOpen(true) },
       { id: 'act-welcome', group: 'action', label: 'Open Welcome & Templates', onSelect: () => setWelcomeOpen(true) },
       { id: 'act-history', group: 'action', label: 'Open Version Snapshots', onSelect: () => setHistoryOpen(true) },
@@ -706,12 +1103,12 @@ export const EditorShell: React.FC = () => {
       }
       if (mod && key === 's') {
         e.preventDefault();
-        void handleSaveFfd();
+        void handleSaveFfd(e.shiftKey);
         return;
       }
       if (mod && key === 'o') {
         e.preventDefault();
-        openFileInputRef.current?.click();
+        void handleTriggerOpenFile();
         return;
       }
       if (mod && key === 'e') {
@@ -799,6 +1196,35 @@ export const EditorShell: React.FC = () => {
         handleFitPage();
         return;
       }
+      if ((e.key === 'Enter' || e.key === 'F2') && !mod && !editingNodeId) {
+        if (e.key === 'Enter' && target?.tagName === 'BUTTON') return;
+        const anyModalOpen =
+          paletteOpen ||
+          findOpen ||
+          welcomeOpen ||
+          exportOpen ||
+          historyOpen ||
+          helpOpen ||
+          powerToolsOpen ||
+          customShapeOpen;
+        if (!anyModalOpen) {
+          if (selectedConnector && !selectedConnector.locked) {
+            e.preventDefault();
+            setEditingNodeId(selectedConnector.id);
+            return;
+          }
+          if (singleShape && !singleShape.locked) {
+            e.preventDefault();
+            setEditingNodeId(singleShape.id);
+            return;
+          }
+          if (selectedContainer && !selectedContainer.locked) {
+            e.preventDefault();
+            setEditingNodeId(selectedContainer.id);
+            return;
+          }
+        }
+      }
       if (e.key === 'Tab' && singleShape && !singleShape.locked) {
         e.preventDefault();
         const newShapeId = nextNodeId('shape');
@@ -849,6 +1275,7 @@ export const EditorShell: React.FC = () => {
         setHelpOpen(false);
         setPowerToolsOpen(false);
         setCustomShapeOpen(false);
+        setMoreMenuOpen(false);
         clearSelection();
         return;
       }
@@ -880,38 +1307,161 @@ export const EditorShell: React.FC = () => {
     handleZoomBy,
     handleFitPage,
     singleShape,
+    selectedConnector,
+    selectedContainer,
+    editingNodeId,
+    setEditingNodeId,
+    paletteOpen,
+    findOpen,
+    welcomeOpen,
+    exportOpen,
+    historyOpen,
+    helpOpen,
+    powerToolsOpen,
+    customShapeOpen,
+    handleSaveFfd,
+    handleTriggerOpenFile,
     setActiveTool,
     clearSelection,
   ]);
 
+  const hasDroppedProjectFile = useCallback((dt: DataTransfer | null): boolean => {
+    if (!dt) return false;
+    if (
+      dt.types.includes('application/x-flowforge-shape') ||
+      dt.types.includes('application/x-flowforge-container')
+    ) {
+      return false;
+    }
+    if (dt.items && dt.items.length > 0) {
+      const anyFile = Array.from(dt.items).some((it) => it.kind === 'file');
+      if (!anyFile) return false;
+      const anyImage = Array.from(dt.items).some((it) => it.type.startsWith('image/'));
+      if (anyImage) return false;
+      return true;
+    }
+    return dt.types.includes('Files');
+  }, []);
+
+  const handleWindowDragEnter = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDroppedProjectFile(e.dataTransfer)) return;
+      fileDropDepthRef.current += 1;
+      setFileDropActive(true);
+    },
+    [hasDroppedProjectFile]
+  );
+
+  const handleWindowDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDroppedProjectFile(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    },
+    [hasDroppedProjectFile]
+  );
+
+  const handleWindowDragLeave = useCallback(() => {
+    if (fileDropDepthRef.current > 0) {
+      fileDropDepthRef.current -= 1;
+      if (fileDropDepthRef.current === 0) setFileDropActive(false);
+    }
+  }, []);
+
+  const handleWindowDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      fileDropDepthRef.current = 0;
+      setFileDropActive(false);
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+      const docFile = Array.from(files).find((f) => /\.(ffd|json)$/i.test(f.name));
+      if (docFile) {
+        e.preventDefault();
+        void processOpenedFile(docFile, false);
+      }
+    },
+    [processOpenedFile]
+  );
+
   return (
-    <div className="flex h-screen w-screen flex-col bg-app text-ink">
-      {/* Title Bar (40px) */}
-      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-panel px-2.5">
+    <div
+      onDragEnter={handleWindowDragEnter}
+      onDragOver={handleWindowDragOver}
+      onDragLeave={handleWindowDragLeave}
+      onDrop={handleWindowDrop}
+      className="relative flex h-screen w-screen flex-col bg-app text-ink"
+    >
+      {/* Title Bar (44px) — Minimalist & Uniform */}
+      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-panel px-3">
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={() => setLeftOpen((v) => !v)}
-            className="flex h-7 w-7 items-center justify-center rounded-control hover:bg-primary-soft"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
             title="Toggle Library (Ctrl+\)"
             aria-label="Toggle Library Panel"
           >
             <PanelLeft className="h-4 w-4" />
           </button>
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control bg-primary text-xs font-bold text-white">
+
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control bg-primary text-[11px] font-bold tracking-tight text-white">
             FF
           </div>
-          <span className="text-sm font-semibold">{t('app.name')}</span>
-          <span className="hidden truncate text-xs text-muted sm:inline">
-            {doc.title} {dirty ? '●' : ''}
-          </span>
+
+          {editingDocTitle ? (
+            <input
+              autoFocus
+              type="text"
+              aria-label="Document Title"
+              value={docTitleDraft}
+              onChange={(e) => setDocTitleDraft(e.target.value)}
+              onBlur={(e) => commitDocTitle(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitDocTitle(e.currentTarget.value);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setEditingDocTitle(false);
+                }
+              }}
+              className="h-7 w-44 rounded-control border border-primary bg-app px-2 text-xs font-semibold text-ink focus:outline-none sm:w-52"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDocTitleDraft(doc.title);
+                setEditingDocTitle(true);
+              }}
+              title={
+                currentFileName
+                  ? `${t('toolbar.renameDocumentHint')} · File: ${currentFileName}`
+                  : t('toolbar.renameDocumentHint')
+              }
+              className="group flex h-7 max-w-[200px] items-center gap-1.5 rounded-control px-1.5 text-left transition-colors hover:bg-app"
+            >
+              <span className="truncate text-xs font-semibold text-ink">{doc.title}</span>
+              {dirty && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+                  aria-label="Unsaved changes"
+                />
+              )}
+              <Pencil className="h-3 w-3 shrink-0 text-muted opacity-0 transition-opacity group-hover:opacity-100" />
+            </button>
+          )}
+
+          <div className="hidden h-4 w-px shrink-0 bg-border sm:block" />
+
           <select
             aria-label="Diagram Mode"
             value={doc.diagramMode ?? 'general'}
             onChange={(e) =>
               dispatch(createSetDiagramModeCommand(e.target.value as DiagramMode))
             }
-            className="h-7 rounded-control border border-border bg-app px-2 text-xs font-medium"
+            className="h-7 rounded-control border border-transparent bg-app px-2 text-xs font-medium text-ink transition-colors hover:border-border focus:border-primary focus:outline-none"
           >
             {DIAGRAM_MODE_CONFIGS.map((cfg) => (
               <option key={cfg.mode} value={cfg.mode}>
@@ -921,108 +1471,103 @@ export const EditorShell: React.FC = () => {
           </select>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
+          {/* File actions (ghost buttons) */}
           <button
             type="button"
             onClick={() => setWelcomeOpen(true)}
             title={t('toolbar.welcome')}
-            className="flex h-7 w-7 items-center justify-center rounded-control border border-border hover:bg-primary-soft"
+            aria-label={t('toolbar.welcome')}
+            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
           >
             <Home className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => openFileInputRef.current?.click()}
-            title={t('toolbar.open')}
-            className="flex h-7 w-7 items-center justify-center rounded-control border border-border hover:bg-primary-soft"
+            onClick={() => void handleTriggerOpenFile()}
+            title={`${t('toolbar.open')} (Ctrl+O)`}
+            aria-label={t('toolbar.open')}
+            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
           >
             <FolderOpen className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => void handleSaveFfd()}
-            title={t('toolbar.save')}
-            className="flex h-7 w-7 items-center justify-center rounded-control border border-border hover:bg-primary-soft"
+            onClick={() => void handleSaveFfd(false)}
+            title={
+              currentFileName
+                ? `Simpan ke ${currentFileName} (Ctrl+S)`
+                : `${t('toolbar.save')}`
+            }
+            aria-label={t('toolbar.save')}
+            className={`flex h-7 w-7 items-center justify-center rounded-control transition-colors hover:bg-app ${
+              dirty ? 'bg-primary-soft text-primary' : 'text-muted hover:text-ink'
+            }`}
           >
             <Save className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
+            onClick={() => void handleSaveFfd(true)}
+            title={t('toolbar.saveAs')}
+            aria-label="Save As"
+            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
+          >
+            <SaveAll className="h-3.5 w-3.5" />
+          </button>
+
+          <div className="mx-1 h-4 w-px bg-border" />
+
+          {/* Insert & Search */}
+          <button
+            type="button"
             onClick={() => importAssetInputRef.current?.click()}
             title={t('toolbar.importAsset')}
-            className="flex h-7 w-7 items-center justify-center rounded-control border border-border hover:bg-primary-soft"
+            aria-label={t('toolbar.importAsset')}
+            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
           >
             <ImagePlus className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => setHistoryOpen(true)}
-            title={t('toolbar.history')}
-            className="flex h-7 w-7 items-center justify-center rounded-control border border-border hover:bg-primary-soft"
-          >
-            <History className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setExportOpen(true)}
-            title={t('toolbar.export')}
-            className="flex h-7 items-center gap-1 rounded-control bg-primary px-2 text-xs font-medium text-white hover:opacity-90"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Ekspor</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPaletteOpen(true)}
-            title={t('toolbar.commandPalette')}
-            className="flex h-7 items-center gap-1.5 rounded-control border border-border bg-app px-2 text-xs text-muted hover:border-primary hover:text-ink"
-          >
-            <Command className="h-3 w-3" />
-            <span className="hidden md:inline">Cari...</span>
-            <span className="font-mono text-[10px]">Ctrl+K</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setFindOpen((v) => !v)}
             title={t('toolbar.findReplace')}
-            className="flex h-7 w-7 items-center justify-center rounded-control border border-border hover:bg-primary-soft"
+            aria-label={t('toolbar.findReplace')}
+            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
           >
             <Search className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            onClick={handleLoadBenchmark}
-            className="hidden h-7 items-center gap-1 rounded-control bg-primary px-2 text-xs font-medium text-white hover:opacity-90 xl:flex"
+            onClick={() => setPaletteOpen(true)}
+            title={t('toolbar.commandPalette')}
+            className="hidden h-7 items-center gap-1.5 rounded-control bg-app px-2.5 text-xs text-muted transition-colors hover:text-ink md:flex"
           >
-            <Zap className="h-3.5 w-3.5" />
-            {t('toolbar.runBenchmark')}
+            <Command className="h-3 w-3" />
+            <span className="font-mono text-[10px]">Ctrl+K</span>
           </button>
-          <select
-            aria-label="UI Scale"
-            value={uiScale}
-            onChange={(e) => setUiScale(Number(e.target.value))}
-            className="hidden h-7 rounded-control border border-border bg-app px-1.5 font-mono text-[11px] sm:block"
-            title="UI Accessibility Scale (100%–150%)"
-          >
-            <option value={1}>100%</option>
-            <option value={1.15}>115%</option>
-            <option value={1.3}>130%</option>
-            <option value={1.5}>150%</option>
-          </select>
+
+          <div className="mx-1 h-4 w-px bg-border" />
+
+          {/* Single Primary CTA: Export */}
           <button
             type="button"
-            onClick={() => void i18n.changeLanguage(i18n.language === 'id' ? 'en' : 'id')}
-            className="flex h-7 items-center gap-1 rounded-control border border-border px-2 text-xs hover:bg-primary-soft"
-            aria-label="Switch Language"
+            onClick={() => setExportOpen(true)}
+            title={t('toolbar.export')}
+            className="flex h-7 items-center gap-1.5 rounded-control bg-primary px-2.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
           >
-            <Globe className="h-3.5 w-3.5" />
-            {i18n.language.toUpperCase()}
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Ekspor</span>
           </button>
+
+          <div className="mx-1 h-4 w-px bg-border" />
+
+          {/* Quick Theme Toggle */}
           <button
             type="button"
             onClick={cycleTheme}
-            className="flex h-7 items-center gap-1 rounded-control border border-border px-2 text-xs hover:bg-primary-soft"
-            title={`UI Theme: ${uiThemeMode}`}
+            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
+            title={`${t('toolbar.theme')}: ${uiThemeMode}`}
             aria-label="Switch UI Theme"
           >
             {uiThemeMode === 'system' ? (
@@ -1033,19 +1578,114 @@ export const EditorShell: React.FC = () => {
               <Moon className="h-3.5 w-3.5" />
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setHelpOpen(true)}
-            title="Pintasan & Panduan (? / F1)"
-            aria-label="Shortcuts & Help"
-            className="flex h-7 w-7 items-center justify-center rounded-control border border-border hover:bg-primary-soft"
-          >
-            <HelpCircle className="h-3.5 w-3.5" />
-          </button>
+
+          {/* Clean Overflow Menu (More Options) */}
+          <div ref={moreMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              title={t('toolbar.more')}
+              aria-label={t('toolbar.more')}
+              aria-expanded={moreMenuOpen}
+              className={`flex h-7 w-7 items-center justify-center rounded-control transition-colors hover:bg-app ${
+                moreMenuOpen ? 'bg-app text-ink' : 'text-muted hover:text-ink'
+              }`}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+
+            {moreMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-9 z-40 w-56 rounded-card border border-border bg-panel p-2 text-xs shadow-dialog"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setHistoryOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left hover:bg-app"
+                >
+                  <History className="h-3.5 w-3.5 text-muted" />
+                  <span>{t('toolbar.history')}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setHelpOpen(true);
+                  }}
+                  className="flex w-full items-center justify-between rounded-control px-2.5 py-1.5 text-left hover:bg-app"
+                >
+                  <span className="flex items-center gap-2">
+                    <HelpCircle className="h-3.5 w-3.5 text-muted" />
+                    {t('toolbar.shortcuts')}
+                  </span>
+                  <span className="font-mono text-[10px] text-muted">?</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    handleLoadBenchmark();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left hover:bg-app"
+                >
+                  <Zap className="h-3.5 w-3.5 text-primary" />
+                  <span>{t('toolbar.runBenchmark')}</span>
+                </button>
+
+                <div className="my-1.5 h-px bg-border" />
+
+                <div className="flex items-center justify-between px-2 py-1">
+                  <span className="flex items-center gap-1.5 text-[11px] text-muted">
+                    <Globe className="h-3.5 w-3.5" />
+                    {t('toolbar.language')}
+                  </span>
+                  <div className="flex rounded-control bg-app p-0.5 text-[11px]">
+                    {(['id', 'en'] as const).map((lng) => (
+                      <button
+                        key={lng}
+                        type="button"
+                        onClick={() => void i18n.changeLanguage(lng)}
+                        className={`rounded px-2 py-0.5 font-medium ${
+                          i18n.language === lng
+                            ? 'bg-panel text-primary shadow-sm'
+                            : 'text-muted hover:text-ink'
+                        }`}
+                      >
+                        {lng.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between px-2 py-1">
+                  <span className="text-[11px] text-muted">{t('toolbar.uiScale')}</span>
+                  <select
+                    aria-label="UI Scale"
+                    value={uiScale}
+                    onChange={(e) => setUiScale(Number(e.target.value))}
+                    className="h-6 rounded-control border border-border bg-app px-1.5 font-mono text-[11px]"
+                  >
+                    <option value={1}>100%</option>
+                    <option value={1.15}>115%</option>
+                    <option value={1.3}>130%</option>
+                    <option value={1.5}>150%</option>
+                  </select>
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => setRightOpen((v) => !v)}
-            className="flex h-7 w-7 items-center justify-center rounded-control hover:bg-primary-soft"
+            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
             title="Toggle Inspector"
             aria-label="Toggle Inspector Panel"
           >
@@ -1054,100 +1694,113 @@ export const EditorShell: React.FC = () => {
         </div>
       </header>
 
-      {/* Toolbar (44px) */}
-      <div className="flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-panel px-2.5">
-        <button
-          type="button"
-          title={t('toolbar.select')}
-          onClick={() => setActiveTool('select')}
-          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-control ${
-            activeTool === 'select' ? 'bg-primary-soft text-primary' : 'hover:bg-primary-soft'
-          }`}
-        >
-          <MousePointer2 className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          title={t('toolbar.connector')}
-          onClick={() => setActiveTool('connector')}
-          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-control ${
-            activeTool === 'connector'
-              ? 'bg-primary-soft text-primary'
-              : 'hover:bg-primary-soft'
-          }`}
-        >
-          <Spline className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          title={t('toolbar.text')}
-          onClick={() => setActiveTool('text')}
-          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-control ${
-            activeTool === 'text' ? 'bg-primary-soft text-primary' : 'hover:bg-primary-soft'
-          }`}
-        >
-          <Type className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          title={t('toolbar.pan')}
-          onClick={() => setActiveTool('pan')}
-          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-control ${
-            activeTool === 'pan' ? 'bg-primary-soft text-primary' : 'hover:bg-primary-soft'
-          }`}
-        >
-          <Hand className="h-4 w-4" />
-        </button>
+      {/* Toolbar (40px) — Minimalist, Uniform 28px Controls */}
+      <div className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-panel px-3">
+        {/* Segmented Drawing Tools Pill */}
+        <div className="flex shrink-0 items-center gap-0.5 rounded-control bg-app p-0.5">
+          <button
+            type="button"
+            title={t('toolbar.select')}
+            onClick={() => setActiveTool('select')}
+            className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors ${
+              activeTool === 'select'
+                ? 'bg-panel text-primary shadow-sm'
+                : 'text-muted hover:text-ink'
+            }`}
+          >
+            <MousePointer2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title={t('toolbar.connector')}
+            onClick={() => setActiveTool('connector')}
+            className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors ${
+              activeTool === 'connector'
+                ? 'bg-panel text-primary shadow-sm'
+                : 'text-muted hover:text-ink'
+            }`}
+          >
+            <Spline className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title={t('toolbar.text')}
+            onClick={() => setActiveTool('text')}
+            className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors ${
+              activeTool === 'text'
+                ? 'bg-panel text-primary shadow-sm'
+                : 'text-muted hover:text-ink'
+            }`}
+          >
+            <Type className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title={t('toolbar.pan')}
+            onClick={() => setActiveTool('pan')}
+            className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors ${
+              activeTool === 'pan'
+                ? 'bg-panel text-primary shadow-sm'
+                : 'text-muted hover:text-ink'
+            }`}
+          >
+            <Hand className="h-3.5 w-3.5" />
+          </button>
+        </div>
 
-        <div className="mx-1 h-5 w-px shrink-0 bg-border" />
+        <div className="mx-1.5 h-4 w-px shrink-0 bg-border" />
 
+        {/* Undo / Redo with exact action label tooltips */}
         <button
           type="button"
-          title={t('toolbar.undo')}
+          title={undoTooltip}
+          aria-label={undoTooltip}
           onClick={undo}
           disabled={history.past.length === 0}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <Undo2 className="h-4 w-4" />
+          <Undo2 className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
-          title={t('toolbar.redo')}
+          title={redoTooltip}
+          aria-label={redoTooltip}
           onClick={redo}
           disabled={history.future.length === 0}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <Redo2 className="h-4 w-4" />
+          <Redo2 className="h-3.5 w-3.5" />
         </button>
 
-        <div className="mx-1 h-5 w-px shrink-0 bg-border" />
+        <div className="mx-1.5 h-4 w-px shrink-0 bg-border" />
 
+        {/* Object Actions */}
         <button
           type="button"
-          title={t('toolbar.duplicate')}
+          title={`${t('toolbar.duplicate')} (Ctrl+D)`}
           onClick={handleDuplicate}
           disabled={selectedIds.length === 0}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <Copy className="h-4 w-4" />
+          <Copy className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
-          title={t('toolbar.group')}
+          title={`${t('toolbar.group')} (Ctrl+G)`}
           onClick={() => dispatch(createGroupNodesCommand(selectedIds, nextNodeId('grp')))}
           disabled={selectedShapes.length < 2}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <Group className="h-4 w-4" />
+          <Group className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
-          title={t('toolbar.ungroup')}
+          title={`${t('toolbar.ungroup')} (Ctrl+Shift+G)`}
           onClick={() => dispatch(createUngroupNodesCommand(selectedIds))}
           disabled={selectedIds.length === 0}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <Ungroup className="h-4 w-4" />
+          <Ungroup className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
@@ -1156,127 +1809,134 @@ export const EditorShell: React.FC = () => {
             dispatch(createSetNodesLockedCommand(selectedIds, !anySelectedLocked))
           }
           disabled={selectedIds.length === 0}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          {anySelectedLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+          {anySelectedLocked ? (
+            <Unlock className="h-3.5 w-3.5" />
+          ) : (
+            <Lock className="h-3.5 w-3.5" />
+          )}
         </button>
         <button
           type="button"
-          title={t('toolbar.delete')}
+          title={`${t('toolbar.delete')} (Del)`}
           onClick={handleDelete}
           disabled={selectedIds.length === 0}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-danger hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-danger transition-colors hover:bg-app disabled:opacity-30"
         >
-          <Trash2 className="h-4 w-4" />
+          <Trash2 className="h-3.5 w-3.5" />
         </button>
 
-        <div className="mx-1 h-5 w-px shrink-0 bg-border" />
+        <div className="mx-1.5 h-4 w-px shrink-0 bg-border" />
 
+        {/* Alignment & Distribution */}
         <button
           type="button"
           title="Align Left"
           disabled={selectedShapes.length < 2}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'left'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <AlignStartVertical className="h-4 w-4" />
+          <AlignStartVertical className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="Align Center"
           disabled={selectedShapes.length < 2}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'center'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <AlignCenterVertical className="h-4 w-4" />
+          <AlignCenterVertical className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="Align Right"
           disabled={selectedShapes.length < 2}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'right'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <AlignEndVertical className="h-4 w-4" />
+          <AlignEndVertical className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="Align Top"
           disabled={selectedShapes.length < 2}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'top'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <AlignStartHorizontal className="h-4 w-4" />
+          <AlignStartHorizontal className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="Align Middle"
           disabled={selectedShapes.length < 2}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'middle'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <AlignCenterHorizontal className="h-4 w-4" />
+          <AlignCenterHorizontal className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="Align Bottom"
           disabled={selectedShapes.length < 2}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'bottom'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <AlignEndHorizontal className="h-4 w-4" />
+          <AlignEndHorizontal className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="Distribute Horizontal"
           disabled={selectedShapes.length < 3}
           onClick={() => dispatch(createDistributeNodesCommand(selectedIds, 'horizontal'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <AlignHorizontalDistributeCenter className="h-4 w-4" />
+          <AlignHorizontalDistributeCenter className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="Distribute Vertical"
           disabled={selectedShapes.length < 3}
           onClick={() => dispatch(createDistributeNodesCommand(selectedIds, 'vertical'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <AlignVerticalDistributeCenter className="h-4 w-4" />
+          <AlignVerticalDistributeCenter className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="Same Size"
           disabled={selectedShapes.length < 2}
           onClick={() => dispatch(createSameSizeNodesCommand(selectedIds, 'both'))}
-          className="flex h-7 shrink-0 items-center rounded-control border border-border px-1.5 text-[11px] hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 shrink-0 items-center rounded-control px-1.5 font-mono text-[10px] font-medium text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
           =W/H
         </button>
 
-        <div className="mx-1 h-5 w-px shrink-0 bg-border" />
+        <div className="mx-1.5 h-4 w-px shrink-0 bg-border" />
 
+        {/* Z-Order */}
         <button
           type="button"
           title="Bring to Front"
           disabled={selectedIds.length === 0}
           onClick={() => dispatch(createArrangeNodesCommand(selectedIds, 'front'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <ArrowUpToLine className="h-4 w-4" />
+          <ArrowUpToLine className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           title="Send to Back"
           disabled={selectedIds.length === 0}
           onClick={() => dispatch(createArrangeNodesCommand(selectedIds, 'back'))}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
-          <ArrowDownToLine className="h-4 w-4" />
+          <ArrowDownToLine className="h-3.5 w-3.5" />
         </button>
 
-        <div className="mx-1 h-5 w-px shrink-0 bg-border" />
+        <div className="mx-1.5 h-4 w-px shrink-0 bg-border" />
 
+        {/* Auto-Layout, Tidy, Power Tools */}
         <select
           aria-label="Auto-Layout"
           value=""
@@ -1285,7 +1945,7 @@ export const EditorShell: React.FC = () => {
             if (alg) handleAutoLayout(alg);
           }}
           title="Auto-Layout (Hierarchical / Tree / Radial / Organic / Grid)"
-          className="h-7 shrink-0 rounded-control border border-border bg-app px-1.5 text-[11px] font-medium hover:border-primary"
+          className="h-7 shrink-0 rounded-control border border-transparent bg-app px-2 text-[11px] font-medium text-ink transition-colors hover:border-border focus:border-primary focus:outline-none"
         >
           <option value="" disabled>
             Auto-Layout ▾
@@ -1301,7 +1961,7 @@ export const EditorShell: React.FC = () => {
           type="button"
           title="Auto-Tidy Connectors"
           onClick={handleAutoTidy}
-          className="flex h-7 shrink-0 items-center gap-1 rounded-control border border-border px-2 text-[11px] font-medium hover:bg-primary-soft"
+          className="flex h-7 shrink-0 items-center gap-1 rounded-control px-2 text-[11px] font-medium text-ink transition-colors hover:bg-app"
         >
           <Route className="h-3.5 w-3.5 text-primary" />
           <span className="hidden lg:inline">Tidy</span>
@@ -1310,7 +1970,7 @@ export const EditorShell: React.FC = () => {
           type="button"
           title="Power Tools: Mermaid / PlantUML / .drawio / SQL / CSV"
           onClick={() => setPowerToolsOpen(true)}
-          className="flex h-7 shrink-0 items-center gap-1 rounded-control border border-border px-2 text-[11px] font-medium hover:bg-primary-soft"
+          className="flex h-7 shrink-0 items-center gap-1 rounded-control px-2 text-[11px] font-medium text-ink transition-colors hover:bg-app"
         >
           <Wand2 className="h-3.5 w-3.5 text-primary" />
           <span className="hidden xl:inline">Power Tools</span>
@@ -1321,37 +1981,60 @@ export const EditorShell: React.FC = () => {
             type="button"
             onClick={() => setShowMinimap(!showMinimap)}
             title="Toggle Minimap"
-            className={`flex h-7 w-7 items-center justify-center rounded-control border border-border ${
-              showMinimap ? 'bg-primary-soft text-primary' : 'hover:bg-primary-soft'
+            className={`flex h-7 w-7 items-center justify-center rounded-control transition-colors ${
+              showMinimap
+                ? 'bg-primary-soft text-primary'
+                : 'text-muted hover:bg-app hover:text-ink'
             }`}
           >
             <MapIcon className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            onClick={handleFitPage}
-            className="flex h-7 items-center gap-1 rounded-control border border-border px-2 text-xs hover:bg-primary-soft"
-          >
-            <Maximize2 className="h-3 w-3" />
-            <span className="hidden sm:inline">{t('toolbar.fitPage')}</span>
-          </button>
-          <button
-            type="button"
             disabled={selectedShapes.length === 0}
             onClick={handleFitSelection}
-            className="hidden h-7 items-center rounded-control border border-border px-2 text-xs hover:bg-primary-soft disabled:opacity-35 md:flex"
+            title={t('toolbar.fitSelection')}
+            className="hidden h-7 items-center rounded-control px-2 text-[11px] font-medium text-muted transition-colors hover:bg-app hover:text-ink disabled:opacity-30 md:flex"
           >
             {t('toolbar.fitSelection')}
           </button>
-          <button
-            type="button"
-            onClick={() => setViewport((prev) => ({ ...prev, zoom: 1 }))}
-            className="flex h-7 items-center rounded-control border border-border px-2 font-mono text-xs hover:bg-primary-soft"
-          >
-            100%
-          </button>
         </div>
       </div>
+
+      {/* Crash Recovery Banner (PRD 4.11) — Positioned cleanly below Toolbar */}
+      {recoveryEntry && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-warning/40 bg-warning/15 px-3 py-1.5 text-xs"
+        >
+          <span className="min-w-0 truncate">
+            Ditemukan sesi autosave tak tersimpan: <strong>{recoveryEntry.title}</strong> (
+            {new Date(recoveryEntry.savedAt).toLocaleTimeString()}).
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                handleLoadDocument(parseDocumentFromJson(recoveryEntry.payloadJson));
+                setRecoveryEntry(null);
+              }}
+              className="rounded-control bg-warning px-2.5 py-1 font-medium text-slate-950 hover:opacity-90"
+            >
+              Pulihkan
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void clearAutosaveSession(recoveryEntry.docId);
+                setRecoveryEntry(null);
+              }}
+              className="rounded-control border border-border bg-panel px-2 py-1 hover:bg-app"
+            >
+              Abaikan
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main 3-Pane Workspace (responsive drawers on narrow viewports) */}
       <div className="relative flex min-h-0 flex-1">
@@ -1392,7 +2075,15 @@ export const EditorShell: React.FC = () => {
                 diagramMode={doc.diagramMode}
                 onInsertAtCenter={handleInsertShapeAtCenter}
                 onInsertContainerAtCenter={handleInsertContainerAtCenter}
-                onOpenCustomShapeEditor={() => setCustomShapeOpen(true)}
+                onOpenCustomShapeEditor={() => {
+                  setEditingCustomShape(null);
+                  setCustomShapeOpen(true);
+                }}
+                onEditCustomShape={(record, scope) => {
+                  setEditingCustomShape({ record, scope });
+                  setCustomShapeOpen(true);
+                }}
+                onDeleteCustomShape={handleDeleteCustomShape}
                 refreshKey={libraryVersion}
               />
             ) : leftTab === 'layers' ? (
@@ -1414,6 +2105,8 @@ export const EditorShell: React.FC = () => {
             onCopy={handleCopy}
             onPaste={handlePaste}
             onDuplicate={handleDuplicate}
+            onDropImageFile={(file, pt) => void importAssetFile(file, pt)}
+            onDropDocumentFile={(file) => void processOpenedFile(file, false)}
           />
         </main>
 
@@ -1471,29 +2164,78 @@ export const EditorShell: React.FC = () => {
         )}
       </div>
 
-      {/* Status Bar (32px) with Multi-Page Tabs */}
-      <footer className="flex h-8 shrink-0 items-center justify-between gap-2 border-t border-border bg-panel px-2 text-xs text-muted">
+      {/* Status Bar (32px) with Inline-Rename Page Tabs, Contextual Hint & Ergonomic Zoom */}
+      <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border bg-panel px-2.5 text-xs text-muted">
         <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
           {doc.pages.map((pg) => {
             const isActive = pg.id === (doc.activePageId ?? doc.pages[0]?.id);
+            const isRenaming = editingPageId === pg.id;
+            if (isRenaming) {
+              return (
+                <input
+                  key={pg.id}
+                  autoFocus
+                  type="text"
+                  aria-label="Rename Page"
+                  value={pageNameDraft}
+                  onChange={(e) => setPageNameDraft(e.target.value)}
+                  onBlur={(e) => commitPageRename(pg.id, e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitPageRename(pg.id, e.currentTarget.value);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditingPageId(null);
+                    }
+                  }}
+                  className="h-6 w-28 shrink-0 rounded-control border border-primary bg-app px-2 text-xs font-medium text-ink focus:outline-none"
+                />
+              );
+            }
             return (
-              <button
+              <div
                 key={pg.id}
-                type="button"
-                onClick={() => {
-                  if (!isActive) {
-                    dispatch(createSwitchPageCommand(pg.id));
-                    clearSelection();
-                  }
-                }}
-                className={`flex h-6 shrink-0 items-center rounded-control px-2.5 text-xs font-medium ${
+                className={`group flex h-6 shrink-0 items-center gap-0.5 rounded-control px-2 text-xs font-medium transition-colors ${
                   isActive
                     ? 'bg-primary-soft text-primary'
                     : 'hover:bg-app hover:text-ink'
                 }`}
               >
-                {pg.name}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isActive) {
+                      dispatch(createSwitchPageCommand(pg.id));
+                      clearSelection();
+                    }
+                  }}
+                  onDoubleClick={() => {
+                    setPageNameDraft(pg.name);
+                    setEditingPageId(pg.id);
+                  }}
+                  title={t('status.renamePageHint')}
+                  className="max-w-[120px] truncate"
+                >
+                  {pg.name}
+                </button>
+                {doc.pages.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      dispatch(createDeletePageCommand(pg.id));
+                      clearSelection();
+                    }}
+                    title={t('status.deletePage')}
+                    aria-label={`${t('status.deletePage')} ${pg.name}`}
+                    className="ml-0.5 flex h-4 w-4 items-center justify-center rounded opacity-0 transition-opacity hover:bg-danger/15 hover:text-danger group-hover:opacity-100"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
             );
           })}
           <button
@@ -1502,29 +2244,38 @@ export const EditorShell: React.FC = () => {
               dispatch(createAddPageCommand(nextNodeId('page')));
               clearSelection();
             }}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control hover:bg-primary-soft hover:text-primary"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control hover:bg-app hover:text-primary"
             title="Tambah halaman baru"
             aria-label="Add Page"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
           {selectedIds.length > 0 && (
-            <span className="ml-2 shrink-0 font-medium text-primary">
+            <span className="ml-1.5 shrink-0 rounded-full bg-primary-soft px-2 py-0.5 text-[11px] font-medium text-primary">
               {t('status.selectedCount', { count: selectedIds.length })}
             </span>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        {/* Contextual 1-line workflow hint */}
+        <div
+          className="hidden min-w-0 flex-1 truncate text-center text-[11px] text-muted xl:block"
+          title={contextualHint}
+        >
+          {contextualHint}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => setSmartGuidesEnabled(!smartGuidesEnabled)}
-            className={`hidden items-center gap-1 rounded px-1.5 py-0.5 sm:flex ${
-              smartGuidesEnabled ? 'bg-primary-soft text-primary' : ''
+            title={t('status.guides')}
+            className={`hidden h-6 items-center gap-1 rounded-control px-1.5 text-[11px] transition-colors sm:flex ${
+              smartGuidesEnabled ? 'bg-primary-soft text-primary' : 'hover:bg-app hover:text-ink'
             }`}
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            {t('status.guides')}
+            <Sparkles className="h-3 w-3" />
+            <span className="hidden lg:inline">{t('status.guides')}</span>
           </button>
           <button
             type="button"
@@ -1532,11 +2283,12 @@ export const EditorShell: React.FC = () => {
               activePage &&
               dispatch(createUpdateGridCommand({ visible: !activePage.grid.visible }))
             }
-            className={`flex items-center gap-1 rounded px-1.5 py-0.5 ${
-              activePage?.grid.visible ? 'bg-primary-soft text-primary' : ''
+            title={t('status.grid')}
+            className={`flex h-6 items-center gap-1 rounded-control px-1.5 text-[11px] transition-colors ${
+              activePage?.grid.visible ? 'bg-primary-soft text-primary' : 'hover:bg-app hover:text-ink'
             }`}
           >
-            <Grid className="h-3.5 w-3.5" />
+            <Grid className="h-3 w-3" />
             <span className="hidden md:inline">{t('status.grid')}</span>
           </button>
           <button
@@ -1545,14 +2297,28 @@ export const EditorShell: React.FC = () => {
               activePage &&
               dispatch(createUpdateGridCommand({ snap: !activePage.grid.snap }))
             }
-            className={`flex items-center gap-1 rounded px-1.5 py-0.5 ${
-              activePage?.grid.snap ? 'bg-primary-soft text-primary' : ''
+            title={t('status.snap')}
+            className={`flex h-6 items-center gap-1 rounded-control px-1.5 text-[11px] transition-colors ${
+              activePage?.grid.snap ? 'bg-primary-soft text-primary' : 'hover:bg-app hover:text-ink'
             }`}
           >
-            <Magnet className="h-3.5 w-3.5" />
+            <Magnet className="h-3 w-3" />
             <span className="hidden md:inline">{t('status.snap')}</span>
           </button>
-          <div className="flex items-center gap-1.5">
+
+          <div className="mx-0.5 h-3.5 w-px bg-border" />
+
+          {/* Ergonomic Zoom Controls (- / slider / + / 100% / Fit) */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => handleZoomBy(0.87)}
+              title={t('status.zoomOut')}
+              aria-label={t('status.zoomOut')}
+              className="flex h-6 w-6 items-center justify-center rounded-control hover:bg-app hover:text-ink"
+            >
+              <Minus className="h-3 w-3" />
+            </button>
             <input
               type="range"
               aria-label="Zoom Slider"
@@ -1563,14 +2329,47 @@ export const EditorShell: React.FC = () => {
                 const nextZoom = clamp(Number(e.target.value) / 100, MIN_ZOOM, MAX_ZOOM);
                 setViewport((prev) => ({ ...prev, zoom: nextZoom }));
               }}
-              className="w-16 accent-primary sm:w-20"
+              className="hidden w-16 accent-primary sm:block"
             />
-            <span className="w-10 text-right font-mono">
+            <button
+              type="button"
+              onClick={() => handleZoomBy(1.15)}
+              title={t('status.zoomIn')}
+              aria-label={t('status.zoomIn')}
+              className="flex h-6 w-6 items-center justify-center rounded-control hover:bg-app hover:text-ink"
+            >
+              <Plus className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewport((prev) => ({ ...prev, zoom: 1 }))}
+              title={t('status.zoomReset')}
+              className="h-6 rounded-control px-1.5 font-mono text-[11px] hover:bg-app hover:text-ink"
+            >
               {Math.round(viewport.zoom * 100)}%
-            </span>
+            </button>
+            <button
+              type="button"
+              onClick={handleFitPage}
+              title={`${t('toolbar.fitPage')} (Ctrl+0)`}
+              className="flex h-6 items-center gap-1 rounded-control px-1.5 text-[11px] font-medium hover:bg-app hover:text-ink"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span className="hidden sm:inline">{t('status.zoomFit')}</span>
+            </button>
           </div>
         </div>
       </footer>
+
+      {/* Window-level .ffd / .json Drop Overlay */}
+      {fileDropActive && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-primary/10 backdrop-blur-[1px]">
+          <div className="flex items-center gap-2.5 rounded-dialog border-2 border-dashed border-primary bg-panel px-6 py-4 text-sm font-medium text-ink shadow-dialog">
+            <FolderOpen className="h-5 w-5 text-primary" />
+            <span>{t('status.dropOpenOverlay')}</span>
+          </div>
+        </div>
+      )}
 
       {/* Hidden File Inputs for .ffd Open & SVG/Image Import */}
       <input
@@ -1583,45 +2382,10 @@ export const EditorShell: React.FC = () => {
       <input
         ref={importAssetInputRef}
         type="file"
-        accept=".svg,.png,.jpg,.jpeg,image/svg+xml,image/png,image/jpeg"
+        accept=".svg,.png,.jpg,.jpeg,.webp,.gif,image/svg+xml,image/png,image/jpeg,image/webp,image/gif"
         onChange={(e) => void handleImportAssetChange(e)}
         className="hidden"
       />
-
-      {/* Crash Recovery Banner (PRD 4.11) */}
-      {recoveryEntry && (
-        <div
-          role="alert"
-          className="flex items-center justify-between border-b border-warning/40 bg-warning/15 px-4 py-1.5 text-xs"
-        >
-          <span>
-            Ditemukan sesi autosave tak tersimpan: <strong>{recoveryEntry.title}</strong> (
-            {new Date(recoveryEntry.savedAt).toLocaleTimeString()}).
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                handleLoadDocument(parseDocumentFromJson(recoveryEntry.payloadJson));
-                setRecoveryEntry(null);
-              }}
-              className="rounded-control bg-warning px-2.5 py-1 font-medium text-slate-950"
-            >
-              Pulihkan
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void clearAutosaveSession(recoveryEntry.docId);
-                setRecoveryEntry(null);
-              }}
-              className="rounded-control border border-border bg-panel px-2 py-1 hover:bg-app"
-            >
-              Abaikan
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Global Overlays: Lazy-loaded Dialogs, Command Palette, Find & Replace, Toast */}
       <Suspense fallback={null}>
@@ -1630,7 +2394,7 @@ export const EditorShell: React.FC = () => {
             open={welcomeOpen}
             onClose={() => setWelcomeOpen(false)}
             onLoadDocument={handleLoadDocument}
-            onTriggerOpenFile={() => openFileInputRef.current?.click()}
+            onTriggerOpenFile={() => void handleTriggerOpenFile()}
           />
         )}
         {exportOpen && (
@@ -1666,11 +2430,14 @@ export const EditorShell: React.FC = () => {
         {customShapeOpen && (
           <CustomShapeEditorModal
             open={customShapeOpen}
-            onClose={() => setCustomShapeOpen(false)}
-            onShapeRegistered={(slug) => {
-              setLibraryVersion((v) => v + 1);
-              handleInsertShapeAtCenter(slug);
+            editingRecord={editingCustomShape?.record ?? null}
+            editingScope={editingCustomShape?.scope ?? 'project'}
+            onClose={() => {
+              setCustomShapeOpen(false);
+              setEditingCustomShape(null);
             }}
+            onSaveCustomShape={handleSaveCustomShape}
+            onDeleteCustomShape={handleDeleteCustomShape}
           />
         )}
       </Suspense>
@@ -1686,6 +2453,65 @@ export const EditorShell: React.FC = () => {
       />
       {lastAutosaveAt && (
         <span className="sr-only">Autosaved at {lastAutosaveAt}</span>
+      )}
+      {saveAsModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Simpan Dokumen (Save As)"
+          onClick={() => setSaveAsModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm overflow-hidden rounded-dialog border border-border bg-panel text-xs shadow-dialog"
+          >
+            <div className="border-b border-border px-4 py-3 text-sm font-semibold">
+              Simpan Dokumen (.ffd)
+            </div>
+            <div className="space-y-3 p-4">
+              <p className="text-[11px] leading-relaxed text-muted">
+                Browser ini tidak mendukung pemilihan folder langsung. Tentukan nama file untuk menyimpan proyek Anda:
+              </p>
+              <label className="block space-y-1">
+                <span className="font-medium text-muted">Nama File</span>
+                <input
+                  autoFocus
+                  type="text"
+                  value={saveAsFilenameDraft}
+                  onChange={(e) => setSaveAsFilenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleConfirmFallbackSaveAs();
+                    } else if (e.key === 'Escape') {
+                      setSaveAsModalOpen(false);
+                    }
+                  }}
+                  placeholder="diagram-saya.ffd"
+                  className="h-8 w-full rounded-control border border-border bg-app px-2.5 font-mono text-xs focus:border-primary focus:outline-none"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-border bg-app/50 px-4 py-2.5">
+              <button
+                type="button"
+                onClick={() => setSaveAsModalOpen(false)}
+                className="h-8 rounded-control px-3 text-xs text-muted hover:bg-primary-soft hover:text-ink"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmFallbackSaveAs()}
+                className="flex h-8 items-center gap-1.5 rounded-control bg-primary px-3.5 text-xs font-medium text-white hover:opacity-90"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Simpan File
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {toastMessage && (
         <div

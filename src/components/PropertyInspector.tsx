@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useTranslation } from 'react-i18next';
 import {
@@ -8,9 +8,11 @@ import {
   Bold,
   FlipHorizontal2,
   FlipVertical2,
+  Image as ImageIcon,
   Italic,
   Paintbrush,
   Plus,
+  RefreshCw,
   Strikethrough,
   Trash2,
   Underline,
@@ -35,11 +37,22 @@ import {
   createUpdateDiagramThemeCommand,
   createUpdateNodesStyleCommand,
   createUpdatePageSizeCommand,
+  createUpdateShapeImageCommand,
   createUpdateShapeMetadataCommand,
   createUpdateShapeTextCommand,
   getPageSizePresetDimensions,
   getShapeLayerId,
 } from '@/core/commands/pageLayerCommands';
+import {
+  computeFittedImageSize,
+  isImageShape,
+  mimeTypeToExtension,
+  probeImageDimensions,
+  registerAssetBytes,
+  resolveShapeImageDataUrl,
+  type ImageFitMode,
+} from '@/engine/io/assetCache';
+import { computeContentHash, parseCustomSvgShape } from '@/engine/io/importSanitizer';
 import {
   BUILTIN_DIAGRAM_THEMES,
   BUILTIN_STYLE_PRESETS,
@@ -140,6 +153,7 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
 
   const [newMetaKey, setNewMetaKey] = useState('');
   const [newMetaVal, setNewMetaVal] = useState('');
+  const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
 
   if (selectedConnector) {
     return <ConnectorInspector connector={selectedConnector} shapeMap={shapeMap} />;
@@ -387,6 +401,256 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
 
         {/* STYLE TAB */}
         <Tabs.Content value="style" className="space-y-3 outline-none">
+          {isImageShape(shape) &&
+            (() => {
+              const imgData = (shape.data ?? {}) as Record<string, unknown>;
+              const previewUrl = resolveShapeImageDataUrl(shape);
+              const fit = (imgData.imageFit as ImageFitMode) ?? 'contain';
+              const natW = Number(imgData.naturalWidth ?? shape.w);
+              const natH = Number(imgData.naturalHeight ?? shape.h);
+              const showCaption = Boolean(imgData.showCaption);
+              const captionText =
+                typeof imgData.caption === 'string'
+                  ? imgData.caption
+                  : typeof imgData.fileName === 'string'
+                    ? imgData.fileName
+                    : '';
+
+              const handleReplaceImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                if (file.name.toLowerCase().endsWith('.svg') || file.type === 'image/svg+xml') {
+                  const parsed = parseCustomSvgShape(await file.text());
+                  const svgBytes = new TextEncoder().encode(parsed.sanitizedSvg);
+                  const hash = computeContentHash(svgBytes);
+                  const cached = registerAssetBytes(
+                    hash,
+                    svgBytes,
+                    'image/svg+xml',
+                    parsed.width,
+                    parsed.height
+                  );
+                  dispatch(
+                    createUpdateShapeImageCommand(
+                      shape.id,
+                      {
+                        dataPatch: {
+                          domain: 'image',
+                          imageAssetHash: hash,
+                          importedSvgHash: hash,
+                          imageDataUrl: cached.dataUrl,
+                          mimeType: 'image/svg+xml',
+                          naturalWidth: parsed.width,
+                          naturalHeight: parsed.height,
+                          fileName: file.name,
+                          customPaths: parsed.pathStrings,
+                        },
+                        asset: {
+                          hash,
+                          mimeType: 'image/svg+xml',
+                          path: `assets/${hash}.svg`,
+                          byteSize: svgBytes.byteLength,
+                          width: parsed.width,
+                          height: parsed.height,
+                        },
+                      },
+                      'Replace SVG image'
+                    )
+                  );
+                } else {
+                  const bytes = new Uint8Array(await file.arrayBuffer());
+                  const mimeType = file.type || 'image/png';
+                  const hash = computeContentHash(bytes);
+                  const cached = registerAssetBytes(hash, bytes, mimeType);
+                  const nat = await probeImageDimensions(cached.dataUrl);
+                  const ext = mimeTypeToExtension(mimeType);
+                  dispatch(
+                    createUpdateShapeImageCommand(
+                      shape.id,
+                      {
+                        dataPatch: {
+                          domain: 'image',
+                          imageAssetHash: hash,
+                          imageDataUrl: cached.dataUrl,
+                          mimeType,
+                          naturalWidth: nat.width,
+                          naturalHeight: nat.height,
+                          fileName: file.name,
+                        },
+                        asset: {
+                          hash,
+                          mimeType,
+                          path: `assets/${hash}.${ext}`,
+                          byteSize: bytes.byteLength,
+                          width: nat.width,
+                          height: nat.height,
+                        },
+                      },
+                      'Replace image'
+                    )
+                  );
+                }
+                showToast(`Gambar "${file.name}" diperbarui`);
+              };
+
+              return (
+                <div className="space-y-2 rounded-card border border-primary/30 bg-primary-soft/25 p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1 font-semibold text-primary">
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      Pratinjau Gambar
+                    </span>
+                    <span className="font-mono text-[10px] text-muted">
+                      {Math.round(natW)}×{Math.round(natH)}
+                    </span>
+                  </div>
+
+                  {previewUrl && (
+                    <div className="flex h-24 items-center justify-center overflow-hidden rounded-control border border-border bg-white p-1">
+                      <img
+                        src={previewUrl}
+                        alt={captionText || 'Preview'}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['contain', 'cover', 'stretch'] as ImageFitMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() =>
+                          dispatch(
+                            createUpdateShapeImageCommand(shape.id, {
+                              dataPatch: { imageFit: mode },
+                            })
+                          )
+                        }
+                        className={`h-6 rounded-control border text-[11px] capitalize ${
+                          fit === mode
+                            ? 'border-primary bg-primary text-white'
+                            : 'border-border bg-panel hover:bg-primary-soft'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch(
+                          createUpdateShapeImageCommand(shape.id, {
+                            shapeType: 'rect',
+                            style: { cornerRadius: 0 },
+                          })
+                        )
+                      }
+                      className="h-6 rounded-control border border-border bg-panel text-[10px] hover:bg-primary-soft"
+                    >
+                      Persegi
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch(
+                          createUpdateShapeImageCommand(shape.id, {
+                            shapeType: 'rounded',
+                            style: { cornerRadius: 14 },
+                          })
+                        )
+                      }
+                      className="h-6 rounded-control border border-border bg-panel text-[10px] hover:bg-primary-soft"
+                    >
+                      Membulat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch(
+                          createUpdateShapeImageCommand(shape.id, {
+                            shapeType: 'ellipse',
+                            dataPatch: { imageFit: 'cover' },
+                          })
+                        )
+                      }
+                      className="h-6 rounded-control border border-border bg-panel text-[10px] hover:bg-primary-soft"
+                    >
+                      Lingkaran
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fitted = computeFittedImageSize(natW, natH, Math.max(shape.w, shape.h));
+                        dispatch(
+                          createUpdateShapeImageCommand(shape.id, {
+                            w: fitted.w,
+                            h: fitted.h,
+                            aspectLocked: true,
+                          })
+                        );
+                      }}
+                      className="h-7 rounded-control border border-border bg-panel px-2 text-[11px] hover:bg-primary-soft"
+                    >
+                      Reset Rasio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => replaceImageInputRef.current?.click()}
+                      className="flex h-7 items-center justify-center gap-1 rounded-control border border-border bg-panel px-2 text-[11px] hover:bg-primary-soft"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Ganti Gambar
+                    </button>
+                  </div>
+
+                  <label className="flex items-center gap-1.5 pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={showCaption}
+                      onChange={(e) =>
+                        dispatch(
+                          createUpdateShapeImageCommand(shape.id, {
+                            dataPatch: { showCaption: e.target.checked },
+                          })
+                        )
+                      }
+                    />
+                    <span>Tampilkan caption di bawah</span>
+                  </label>
+                  {showCaption && (
+                    <input
+                      type="text"
+                      value={captionText}
+                      placeholder="Caption gambar..."
+                      onChange={(e) =>
+                        dispatch(
+                          createUpdateShapeImageCommand(shape.id, {
+                            dataPatch: { caption: e.target.value },
+                          })
+                        )
+                      }
+                      className="h-7 w-full rounded-control border border-border bg-app px-2"
+                    />
+                  )}
+                  <input
+                    ref={replaceImageInputRef}
+                    type="file"
+                    accept=".svg,.png,.jpg,.jpeg,.webp,.gif,image/*"
+                    onChange={(e) => void handleReplaceImage(e)}
+                    className="hidden"
+                  />
+                </div>
+              );
+            })()}
+
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-1">
               <span className="text-muted">Tipe Fill</span>
@@ -404,6 +668,7 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
                 <option value="solid">Solid</option>
                 <option value="linear-gradient">Linear Gradient</option>
                 <option value="radial-gradient">Radial Gradient</option>
+                {isImageShape(shape) && <option value="image">Image</option>}
                 <option value="none">None</option>
               </select>
             </label>

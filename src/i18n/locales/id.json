@@ -1,7 +1,7 @@
 {
   "app": {
     "name": "FlowForge",
-    "phaseBadge": "v1.0.0"
+    "phaseBadge": "v1.1.0"
   },
   "toolbar": {
     "select": "Pilih (V)",
@@ -9,6 +9,7 @@
     "connector": "Konektor (C)",
     "text": "Teks Bebas (T)",
     "save": "Simpan .ffd (Ctrl+S)",
+    "saveAs": "Simpan Sebagai (Ctrl+Shift+S)",
     "open": "Buka .ffd (Ctrl+O)",
     "export": "Ekspor (Ctrl+E)",
     "importAsset": "Impor SVG/Gambar",
@@ -17,6 +18,12 @@
     "commandPalette": "Command Palette (Ctrl+K)",
     "findReplace": "Cari & Ganti (Ctrl+F)",
     "runBenchmark": "Benchmark 2.000",
+    "more": "Menu Lainnya",
+    "renameDocumentHint": "Klik untuk ubah judul dokumen",
+    "uiScale": "Skala UI",
+    "language": "Bahasa",
+    "theme": "Tema Tampilan",
+    "shortcuts": "Pintasan & Panduan",
     "undo": "Urungkan",
     "redo": "Ulangi",
     "group": "Grup",
@@ -73,7 +80,13 @@
     "label": "Label Konektor",
     "labelPosition": "Posisi Label",
     "resetWaypoints": "Reset Waypoint",
-    "danglingWarning": "Konektor belum tersambung di salah satu ujung."
+    "danglingWarning": "Konektor belum tersambung di salah satu ujung.",
+    "swapArrows": "Balik Arah Panah",
+    "editLabel": "Edit Label",
+    "routingStraight": "Lurus",
+    "routingOrthogonal": "Siku",
+    "routingCurved": "Lengkung",
+    "toggleDashed": "Garis Putus-putus"
   },
   "metrics": {
     "frameTime": "Render Konten",
@@ -90,6 +103,18 @@
     "snap": "Snap",
     "guides": "Smart Guides",
     "selectedCount": "{{count}} terpilih",
-    "hintPanZoom": "Hover shape → drag port / klik panah biru · Tab = quick-create · C = konektor"
+    "hintPanZoom": "Hover shape → drag port / klik panah biru · Tab = quick-create · C = konektor",
+    "zoomIn": "Perbesar (Ctrl++)",
+    "zoomOut": "Perkecil (Ctrl+-)",
+    "zoomFit": "Pas",
+    "zoomReset": "Reset Zoom ke 100%",
+    "renamePageHint": "Double-click untuk ubah nama halaman",
+    "deletePage": "Hapus halaman",
+    "hintEmpty": "Drag shape dari Library · C = konektor · Drop .ffd atau gambar ke kanvas",
+    "hintShape": "Double-click / Enter edit teks · Tab tambah shape terhubung · Drag port biru sambung",
+    "hintConnector": "Double-click garis untuk label · Drag titik biru lengkungkan · Del hapus",
+    "hintContainer": "Double-click header ubah judul · Drag header geser beserta isi",
+    "hintMulti": "Gunakan Align/Distribute di toolbar · Ctrl+G untuk grup",
+    "dropOpenOverlay": "Lepas file .ffd atau .json untuk membuka proyek"
   }
 }

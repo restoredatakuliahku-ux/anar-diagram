@@ -2,7 +2,11 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, RotateCcw, ShieldAlert } from 'lucide-react';
 import type { ConnectorNode, ShapeNode } from '@/core/model/types';
-import { createUpdateConnectorCommand } from '@/core/commands/connectorCommands';
+import {
+  createUpdateConnectorCommand,
+  getConnectorCenterLabel,
+  upsertConnectorCenterLabel,
+} from '@/core/commands/connectorCommands';
 import {
   createApplyRelationPresetCommand,
   createUpdateSequenceMessageCommand,
@@ -37,26 +41,15 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
   const dangling = isConnectorDangling(connector, shapeMap);
   const umlIssue = validateUmlRelation(connector, shapeMap);
   const seqData = getSequenceMessageData(connector);
-  const firstLabel = connector.labels?.find((l) => l.t > 0.25 && l.t < 0.75) ?? connector.labels?.[0];
+  const firstLabel = getConnectorCenterLabel(connector.labels);
   const fromMult = connector.labels?.find((l) => l.t <= 0.25)?.text ?? '';
   const toMult = connector.labels?.find((l) => l.t >= 0.75)?.text ?? '';
 
-  const updateLabel = (text: string, tPos = firstLabel?.t ?? 0.5) => {
-    const trimmed = text;
-    if (!trimmed) {
-      dispatch(createUpdateConnectorCommand(connector.id, { labels: [] }));
-      return;
-    }
+  const updateLabel = (text: string, tPos?: number) => {
+    const nextLabels = upsertConnectorCenterLabel(connector.labels, text, tPos);
     dispatch(
       createUpdateConnectorCommand(connector.id, {
-        labels: [
-          {
-            id: firstLabel?.id ?? 'lbl-1',
-            text: trimmed,
-            t: tPos,
-            background: firstLabel?.background ?? true,
-          },
-        ],
+        labels: nextLabels,
       })
     );
   };
@@ -124,7 +117,7 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
       <label className="block space-y-1">
         <span className="text-muted">Preset Relasi UML / ERD</span>
         <select
-          defaultValue=""
+          value=""
           onChange={(e) => {
             const val = e.target.value;
             if (!val) return;
@@ -135,7 +128,7 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
                   arrowStart: uml.arrowStart,
                   arrowEnd: uml.arrowEnd,
                   strokeDash: uml.strokeDash,
-                  centerLabel: uml.defaultLabel ?? firstLabel?.text,
+                  centerLabel: uml.defaultLabel !== undefined ? uml.defaultLabel : firstLabel?.text,
                   fromMultiplicity: fromMult || undefined,
                   toMultiplicity: toMult || undefined,
                 })
@@ -182,13 +175,17 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
             value={fromMult}
             onChange={(e) =>
               dispatch(
-                createApplyRelationPresetCommand(connector.id, {
-                  arrowStart: connector.arrowStart,
-                  arrowEnd: connector.arrowEnd,
-                  fromMultiplicity: e.target.value,
-                  centerLabel: firstLabel?.text ?? '',
-                  toMultiplicity: toMult,
-                })
+                createApplyRelationPresetCommand(
+                  connector.id,
+                  {
+                    arrowStart: connector.arrowStart,
+                    arrowEnd: connector.arrowEnd,
+                    fromMultiplicity: e.target.value,
+                    centerLabel: firstLabel?.text ?? '',
+                    toMultiplicity: toMult,
+                  },
+                  `mult-from-${connector.id}`
+                )
               )
             }
             className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono"
@@ -202,13 +199,17 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
             value={toMult}
             onChange={(e) =>
               dispatch(
-                createApplyRelationPresetCommand(connector.id, {
-                  arrowStart: connector.arrowStart,
-                  arrowEnd: connector.arrowEnd,
-                  fromMultiplicity: fromMult,
-                  centerLabel: firstLabel?.text ?? '',
-                  toMultiplicity: e.target.value,
-                })
+                createApplyRelationPresetCommand(
+                  connector.id,
+                  {
+                    arrowStart: connector.arrowStart,
+                    arrowEnd: connector.arrowEnd,
+                    fromMultiplicity: fromMult,
+                    centerLabel: firstLabel?.text ?? '',
+                    toMultiplicity: e.target.value,
+                  },
+                  `mult-to-${connector.id}`
+                )
               )
             }
             className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono"
@@ -361,13 +362,22 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
 
       <div className="space-y-1.5 border-t border-border pt-2">
         <label className="block space-y-1">
-          <span className="text-muted">{t('connector.label')}</span>
-          <input
-            type="text"
+          <span className="flex items-center justify-between text-muted">
+            <span>{t('connector.label')}</span>
+            <span className="text-[10px]">Shift+Enter baris baru</span>
+          </span>
+          <textarea
+            rows={2}
             value={firstLabel?.text ?? ''}
-            placeholder="Ya / Tidak / 1..*"
+            placeholder="Ya / Tidak / Baris 1&#10;Baris 2"
             onChange={(e) => updateLabel(e.target.value)}
-            className="h-7 w-full rounded-control border border-border bg-app px-2"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }
+            }}
+            className="w-full resize-y rounded-control border border-border bg-app px-2 py-1 text-xs leading-snug"
           />
         </label>
         {firstLabel && (
@@ -378,8 +388,8 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
             </span>
             <input
               type="range"
-              min={5}
-              max={95}
+              min={26}
+              max={74}
               value={Math.round(firstLabel.t * 100)}
               onChange={(e) => updateLabel(firstLabel.text, Number(e.target.value) / 100)}
               className="w-full accent-primary"

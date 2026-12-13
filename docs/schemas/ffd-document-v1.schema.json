@@ -38,6 +38,10 @@
       "type": "array",
       "items": { "$ref": "#/$defs/StylePreset" }
     },
+    "customShapes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/CustomShapeRecord" }
+    },
     "assets": {
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/AssetEntry" }
@@ -97,6 +101,38 @@
         "id": { "type": "string" },
         "name": { "type": "string" },
         "style": { "$ref": "#/$defs/NodeStyle" }
+      }
+    },
+    "CustomShapeRecord": {
+      "type": "object",
+      "required": ["id", "name", "scope", "defaultW", "defaultH", "fill", "stroke", "pathD", "ports", "updatedAt"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "scope": { "type": "string", "enum": ["project", "app"] },
+        "defaultW": { "type": "number", "minimum": 1 },
+        "defaultH": { "type": "number", "minimum": 1 },
+        "fill": { "type": "string" },
+        "stroke": { "type": "string" },
+        "strokeWidth": { "type": "number", "minimum": 0 },
+        "closed": { "type": "boolean" },
+        "vertices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["x", "y"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "smooth": { "type": "boolean" }
+            }
+          }
+        },
+        "pathD": { "type": "string" },
+        "pathBoxW": { "type": "number", "exclusiveMinimum": 0 },
+        "pathBoxH": { "type": "number", "exclusiveMinimum": 0 },
+        "ports": { "type": "array", "items": { "$ref": "#/$defs/Port" } },
+        "updatedAt": { "type": "string" }
       }
     },
     "Page": {

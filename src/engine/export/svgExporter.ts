@@ -16,6 +16,11 @@ import { formatUmlMember, getUmlClassData } from '@/engine/domains/umlClass';
 import { getErdEntityData } from '@/engine/domains/erd';
 import { computeSequenceActivations, isSequenceLifeline, LIFELINE_HEAD_HEIGHT } from '@/engine/domains/umlSequence';
 import { getSwimlaneData } from '@/engine/domains/swimlane';
+import {
+  isImageShape,
+  resolveShapeImageDataUrl,
+  type ImageFitMode,
+} from '@/engine/io/assetCache';
 
 export interface SvgExportOptions {
   area?: 'page' | 'selection';
@@ -239,8 +244,16 @@ export function exportPageToSvg(
     const cy = s.y + s.h / 2;
     const ir = buildShapePathIR(s);
 
+    const isImg = isImageShape(s);
+    const imgDataUrl = isImg ? resolveShapeImageDataUrl(s) : null;
+
     let fillAttr = 'none';
-    if (s.style.fill && s.style.fillType !== 'none' && s.style.fill !== 'transparent') {
+    if (
+      s.style.fill &&
+      s.style.fillType !== 'none' &&
+      s.style.fillType !== 'image' &&
+      s.style.fill !== 'transparent'
+    ) {
       if (s.style.fillType === 'linear-gradient') {
         const gid = `grad-${s.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
         defs.push(
@@ -273,9 +286,43 @@ export function exportPageToSvg(
     const inner: string[] = [];
     if (s.altText) inner.push(`<desc>${escapeXml(s.altText)}</desc>`);
 
-    inner.push(
-      `<path d="${ir.outline}" fill="${fillAttr}" stroke="${stroke}" stroke-width="${sw}"${dashArrayAttr(s.style.strokeDash)}/>`
-    );
+    if (imgDataUrl) {
+      const safeClipId = `clip-${s.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      defs.push(`<clipPath id="${safeClipId}"><path d="${ir.outline}"/></clipPath>`);
+      const fit =
+        ((s.data as Record<string, unknown> | undefined)?.imageFit as ImageFitMode) ??
+        'contain';
+      const par =
+        fit === 'cover'
+          ? 'xMidYMid slice'
+          : fit === 'stretch'
+            ? 'none'
+            : 'xMidYMid meet';
+      if (fillAttr !== 'none') {
+        inner.push(`<path d="${ir.outline}" fill="${fillAttr}" stroke="none"/>`);
+      }
+      inner.push(
+        `<image href="${escapeXml(imgDataUrl)}" x="${(-s.w / 2).toFixed(2)}" y="${(-s.h / 2).toFixed(2)}" width="${s.w.toFixed(2)}" height="${s.h.toFixed(2)}" preserveAspectRatio="${par}" clip-path="url(#${safeClipId})"/>`
+      );
+      if (stroke !== 'none' && sw > 0) {
+        inner.push(
+          `<path d="${ir.outline}" fill="none" stroke="${stroke}" stroke-width="${sw}"${dashArrayAttr(s.style.strokeDash)}/>`
+        );
+      }
+      const imgData = s.data as Record<string, unknown> | undefined;
+      const caption =
+        (typeof imgData?.caption === 'string' && imgData.caption.trim()) ||
+        (typeof imgData?.fileName === 'string' ? imgData.fileName : '');
+      if (imgData?.showCaption && caption) {
+        inner.push(
+          `<text x="0" y="${(s.h / 2 + 16).toFixed(1)}" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11" fill="#475569">${escapeXml(caption)}</text>`
+        );
+      }
+    } else {
+      inner.push(
+        `<path d="${ir.outline}" fill="${fillAttr}" stroke="${stroke}" stroke-width="${sw}"${dashArrayAttr(s.style.strokeDash)}/>`
+      );
+    }
 
     if (ir.details) {
       const detailDash = isSequenceLifeline(s) ? ' stroke-dasharray="5 5"' : '';
@@ -449,14 +496,25 @@ export function exportPageToSvg(
       for (const lbl of conn.labels) {
         if (!lbl.text) continue;
         const pos = getPointAtRatio(pts, lbl.t);
-        const w = estimateTextWidth(lbl.text, 12, false) + 10;
+        const lines = lbl.text.replace(/\r\n/g, '\n').split('\n');
+        const lineH = 16;
+        const maxW = Math.max(...lines.map((l) => estimateTextWidth(l, 12, false)));
+        const pillW = maxW + 12;
+        const pillH = lines.length * lineH + 6;
         if (lbl.background !== false) {
           parts.push(
-            `<rect x="${(pos.x - w / 2).toFixed(1)}" y="${(pos.y - 9).toFixed(1)}" width="${w.toFixed(1)}" height="18" rx="3" fill="#FFFFFF"/>`
+            `<rect x="${(pos.x - pillW / 2).toFixed(1)}" y="${(pos.y - pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH.toFixed(1)}" rx="4" fill="#FFFFFF"/>`
           );
         }
+        const firstY = pos.y - ((lines.length - 1) * lineH) / 2 + 4;
+        const tspans = lines
+          .map(
+            (line, idx) =>
+              `<tspan x="${pos.x.toFixed(1)}" y="${(firstY + idx * lineH).toFixed(1)}">${escapeXml(line)}</tspan>`
+          )
+          .join('');
         parts.push(
-          `<text x="${pos.x.toFixed(1)}" y="${(pos.y + 4).toFixed(1)}" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#1B1F27">${escapeXml(lbl.text)}</text>`
+          `<text text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="12" fill="#1B1F27">${tspans}</text>`
         );
       }
     }

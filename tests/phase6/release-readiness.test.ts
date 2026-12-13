@@ -7,7 +7,7 @@ import { createBlankDocument } from '@/core/model/types';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 describe('Phase 6 Gate — Release Readiness v1.0.0, Security & License Compliance', () => {
-  it('enforces exact v1.0.0 version parity across package.json, Cargo.toml, tauri.conf.json, and document meta', () => {
+  it('enforces exact semver version parity across package.json, Cargo.toml, tauri.conf.json, and document meta', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     const tauriConf = JSON.parse(
       fs.readFileSync(path.join(ROOT, 'src-tauri/tauri.conf.json'), 'utf8')
@@ -15,10 +15,10 @@ describe('Phase 6 Gate — Release Readiness v1.0.0, Security & License Complian
     const cargoToml = fs.readFileSync(path.join(ROOT, 'src-tauri/Cargo.toml'), 'utf8');
     const doc = createBlankDocument();
 
-    expect(pkg.version).toBe('1.0.0');
-    expect(tauriConf.version).toBe('1.0.0');
-    expect(cargoToml).toMatch(/^version\s*=\s*"1\.0\.0"/m);
-    expect(doc.meta.appVersion).toBe('1.0.0');
+    expect(pkg.version).toBe('1.1.0');
+    expect(tauriConf.version).toBe(pkg.version);
+    expect(cargoToml).toMatch(new RegExp(`^version\\s*=\\s*"${pkg.version.replace(/\./g, '\\.')}"`, 'm'));
+    expect(doc.meta.appVersion).toBe(pkg.version);
   });
 
   it('configures strict offline-first CSP, cross-OS installers, updater artifacts, and .ffd association', () => {

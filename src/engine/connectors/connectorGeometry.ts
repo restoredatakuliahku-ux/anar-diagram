@@ -206,14 +206,23 @@ export function resolveConnectorGeometry(
   } else if (connector.routing === 'straight' || connector.routing === 'free') {
     points = [start.point, end.point];
   } else {
-    points =
-      routedWaypoints?.get(connector.id) ??
-      routeDirectionalOrthogonal(
-        start.point,
-        end.point,
-        start.direction,
-        end.direction
-      );
+    const cached = routedWaypoints?.get(connector.id);
+    const cachedValid =
+      cached &&
+      cached.length >= 2 &&
+      Math.hypot(cached[0].x - start.point.x, cached[0].y - start.point.y) <= 2 &&
+      Math.hypot(
+        cached[cached.length - 1].x - end.point.x,
+        cached[cached.length - 1].y - end.point.y
+      ) <= 2;
+    points = cachedValid
+      ? cached
+      : routeDirectionalOrthogonal(
+          start.point,
+          end.point,
+          start.direction,
+          end.direction
+        );
   }
 
   return {
@@ -313,6 +322,51 @@ export function getPointAtRatio(polyline: Point[], tRaw: number): Point {
     acc += len;
   }
   return polyline[polyline.length - 1];
+}
+
+/**
+ * Projects a world point onto a polyline and returns the normalized distance ratio `t` in [0, 1].
+ */
+export function getClosestRatioOnPolyline(point: Point, polyline: Point[]): number {
+  if (polyline.length < 2) return 0.5;
+  let totalLen = 0;
+  const segLens: number[] = [];
+  for (let i = 1; i < polyline.length; i++) {
+    const len = Math.hypot(
+      polyline[i].x - polyline[i - 1].x,
+      polyline[i].y - polyline[i - 1].y
+    );
+    segLens.push(len);
+    totalLen += len;
+  }
+  if (totalLen < 0.001) return 0.5;
+
+  let bestDist = Infinity;
+  let bestDistAlong = totalLen * 0.5;
+  let acc = 0;
+
+  for (let i = 0; i < segLens.length; i++) {
+    const a = polyline[i];
+    const b = polyline[i + 1];
+    const len = segLens[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    const localT =
+      len2 < 0.0001
+        ? 0
+        : Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / len2));
+    const px = a.x + localT * dx;
+    const py = a.y + localT * dy;
+    const d = Math.hypot(point.x - px, point.y - py);
+    if (d < bestDist) {
+      bestDist = d;
+      bestDistAlong = acc + localT * len;
+    }
+    acc += len;
+  }
+
+  return Math.max(0, Math.min(1, bestDistAlong / totalLen));
 }
 
 /**

@@ -1,7 +1,7 @@
 {
   "app": {
     "name": "FlowForge",
-    "phaseBadge": "v1.0.0"
+    "phaseBadge": "v1.1.0"
   },
   "toolbar": {
     "select": "Select (V)",
@@ -9,6 +9,7 @@
     "connector": "Connector (C)",
     "text": "Text Box (T)",
     "save": "Save .ffd (Ctrl+S)",
+    "saveAs": "Save As (Ctrl+Shift+S)",
     "open": "Open .ffd (Ctrl+O)",
     "export": "Export (Ctrl+E)",
     "importAsset": "Import SVG/Image",
@@ -17,6 +18,12 @@
     "commandPalette": "Command Palette (Ctrl+K)",
     "findReplace": "Find & Replace (Ctrl+F)",
     "runBenchmark": "Benchmark 2,000",
+    "more": "More Options",
+    "renameDocumentHint": "Click to rename document",
+    "uiScale": "UI Scale",
+    "language": "Language",
+    "theme": "Appearance",
+    "shortcuts": "Shortcuts & Help",
     "undo": "Undo",
     "redo": "Redo",
     "group": "Group",
@@ -73,7 +80,13 @@
     "label": "Connector Label",
     "labelPosition": "Label Position",
     "resetWaypoints": "Reset Waypoints",
-    "danglingWarning": "Connector has a disconnected endpoint."
+    "danglingWarning": "Connector has a disconnected endpoint.",
+    "swapArrows": "Swap Arrows",
+    "editLabel": "Edit Label",
+    "routingStraight": "Straight",
+    "routingOrthogonal": "Orthogonal",
+    "routingCurved": "Curved",
+    "toggleDashed": "Toggle Dashed"
   },
   "metrics": {
     "frameTime": "Content Render",
@@ -90,6 +103,18 @@
     "snap": "Snap",
     "guides": "Smart Guides",
     "selectedCount": "{{count}} selected",
-    "hintPanZoom": "Hover shape → drag port / click blue arrow · Tab = quick-create · C = connector"
+    "hintPanZoom": "Hover shape → drag port / click blue arrow · Tab = quick-create · C = connector",
+    "zoomIn": "Zoom In (Ctrl++)",
+    "zoomOut": "Zoom Out (Ctrl+-)",
+    "zoomFit": "Fit",
+    "zoomReset": "Reset Zoom to 100%",
+    "renamePageHint": "Double-click to rename page",
+    "deletePage": "Delete page",
+    "hintEmpty": "Drag shapes from Library · C = connector · Drop .ffd or image onto canvas",
+    "hintShape": "Double-click / Enter to edit text · Tab to quick-create · Drag blue port to connect",
+    "hintConnector": "Double-click line for label · Drag blue handle to bend · Del to delete",
+    "hintContainer": "Double-click header to rename · Drag header to move with children",
+    "hintMulti": "Use Align/Distribute on toolbar · Ctrl+G to group",
+    "dropOpenOverlay": "Drop .ffd or .json file to open project"
   }
 }

@@ -59,6 +59,20 @@ jobs:
       - name: Run Rust unit tests
         working-directory: src-tauri
         run: cargo test
+      - name: Configure updater signing fallback
+        id: tauri_cfg
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          BASE_ARGS: ${{ matrix.args }}
+        run: |
+          if [ "$HAS_SIGNING_KEY" = "true" ]; then
+            echo "args=$BASE_ARGS" >> "$GITHUB_OUTPUT"
+          else
+            echo "No TAURI_SIGNING_PRIVATE_KEY set; building unsigned installers (.exe/.msi/.dmg/.AppImage/.deb)."
+            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > src-tauri/tauri.unsigned.json
+            echo "args=$BASE_ARGS --config src-tauri/tauri.unsigned.json" >> "$GITHUB_OUTPUT"
+          fi
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -67,7 +81,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'FlowForge v__VERSION__'
-          releaseBody: 'FlowForge desktop release for Windows (MSI/NSIS), macOS (Universal DMG), and Linux (AppImage/deb).'
+          releaseBody: 'FlowForge desktop release for Windows (EXE/NSIS & MSI), macOS (Universal DMG), and Linux (AppImage/deb).'
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          args: ${{ steps.tauri_cfg.outputs.args }}
