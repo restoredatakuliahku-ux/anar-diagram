@@ -10,6 +10,7 @@ import type { FlattenedScene } from '@/core/model/sceneHelpers';
 import type { DraftConnectorState } from '@/core/store/useEditorStore';
 import {
   degToRad,
+  getRectResizeHandles,
   getShapeAABB,
   getShapeCenter,
   getShapeTransformHandles,
@@ -1499,6 +1500,21 @@ export function renderOverlayLayer(
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.fillText(tagText, tx + 5, ty + th / 2 + 0.5);
+      }
+
+      // 8 proportional resize handles for Group / Multi-Selection (Phase 14)
+      const anyUnlocked = selectedShapes.some((s) => !s.locked);
+      if (anyUnlocked) {
+        const groupHandles = getRectResizeHandles(merged);
+        const sz = 8;
+        for (const h of groupHandles) {
+          const sp = worldToScreen(h.point, viewport);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(sp.x - sz / 2, sp.y - sz / 2, sz, sz);
+          ctx.strokeStyle = primary;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sp.x - sz / 2, sp.y - sz / 2, sz, sz);
+        }
       }
       ctx.restore();
     }

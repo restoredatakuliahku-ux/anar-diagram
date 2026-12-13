@@ -15,7 +15,10 @@ import type {
 } from '@/core/model/types';
 import {
   createMoveNodesCommand,
+  createScaleNodesCommand,
   createUpdateShapeGeometryCommand,
+  type GroupConnectorSnapshot,
+  type GroupShapeSnapshot,
 } from '@/core/commands/nodeCommands';
 import {
   createAddConnectorCommand,
@@ -63,6 +66,7 @@ import { useEditorStore } from '@/core/store/useEditorStore';
 import {
   clamp,
   computeResizedRect,
+  getRectResizeHandles,
   getShapeAABB,
   getShapeCenter,
   getShapeTransformHandles,
@@ -137,6 +141,15 @@ type DragSession =
       initialRect: Rect;
       initialRotation: number;
       aspectLocked: boolean;
+      startWorld: Point;
+    }
+  | {
+      kind: 'resize-group';
+      coalesceKey: string;
+      handle: ResizeHandleId;
+      initialBounds: Rect;
+      shapeSnapshots: GroupShapeSnapshot[];
+      connectorSnapshots: GroupConnectorSnapshot[];
       startWorld: Point;
     }
   | {
@@ -250,6 +263,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const hoveredId = useEditorStore((s) => s.hoveredId);
   const activeTool = useEditorStore((s) => s.activeTool);
   const placingShapeType = useEditorStore((s) => s.placingShapeType);
+  const placingContainerType = useEditorStore((s) => s.placingContainerType);
   const smartGuidesEnabled = useEditorStore((s) => s.smartGuidesEnabled);
   const validateDangling = useEditorStore((s) => s.validateDangling);
   const viewport = useEditorStore((s) => s.viewport);
@@ -914,6 +928,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return;
       }
 
+      // Click-to-place Container tool from Library (Phase 15)
+      if (activeTool === 'place' && placingContainerType) {
+        const gridSize = scene.page?.grid.size ?? 20;
+        const snap = Boolean(scene.page?.grid.snap);
+        const id = genId('cont');
+        const cont = createContainerNodeFromDefinition(
+          placingContainerType,
+          id,
+          snapValue(world.x, gridSize, snap),
+          snapValue(world.y, gridSize, snap)
+        );
+        dispatch(createAddContainerCommand(cont));
+        selectOnly(id);
+        setActiveTool('select');
+        return;
+      }
+
       // Click-to-place tool from Library
       if (activeTool === 'place' && placingShapeType) {
         if (placingShapeType === 'textbox') {
@@ -1136,6 +1167,60 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
       }
 
+      // 4b. Check Group / Multi-Selection 8 resize handles (Phase 14)
+      if (selectedIds.length > 1) {
+        const unlockedShapes = selectedIds
+          .map((id) => scene.shapeMap.get(id))
+          .filter((s): s is ShapeNode => Boolean(s && !s.locked));
+        if (unlockedShapes.length >= 2) {
+          const merged = mergeRects(unlockedShapes.map((s) => getShapeAABB(s)));
+          if (merged) {
+            const handles = getRectResizeHandles(merged);
+            const hitHandle = hitTestTransformHandles(world, handles, viewport.zoom, 8);
+            if (hitHandle && hitHandle !== 'rotate' && hitHandle !== 'radius') {
+              const shapeIdSet = new Set(unlockedShapes.map((s) => s.id));
+              const selSet = new Set(selectedIds);
+              const shapeSnapshots: GroupShapeSnapshot[] = unlockedShapes.map((s) => ({
+                id: s.id,
+                x: s.x,
+                y: s.y,
+                w: s.w,
+                h: s.h,
+              }));
+              const connectorSnapshots: GroupConnectorSnapshot[] = [];
+              for (const c of scene.connectors) {
+                if (c.locked) continue;
+                const explicit = selSet.has(c.id);
+                const fromIn = c.from.kind === 'free' ? explicit : shapeIdSet.has(c.from.shapeId);
+                const toIn = c.to.kind === 'free' ? explicit : shapeIdSet.has(c.to.shapeId);
+                if (
+                  fromIn &&
+                  toIn &&
+                  (c.waypoints.length > 0 || c.from.kind === 'free' || c.to.kind === 'free')
+                ) {
+                  connectorSnapshots.push({
+                    id: c.id,
+                    fromFree: c.from.kind === 'free' ? { ...c.from.point } : undefined,
+                    toFree: c.to.kind === 'free' ? { ...c.to.point } : undefined,
+                    waypoints: c.waypoints.map((wp) => ({ ...wp })),
+                  });
+                }
+              }
+              dragRef.current = {
+                kind: 'resize-group',
+                coalesceKey: `group-resize-${hitHandle}-${Date.now()}`,
+                handle: hitHandle,
+                initialBounds: merged,
+                shapeSnapshots,
+                connectorSnapshots,
+                startWorld: world,
+              };
+              return;
+            }
+          }
+        }
+      }
+
       // 5. Check shape hit
       const hitShape = hitTestTopShape(world);
       if (hitShape) {
@@ -1284,6 +1369,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       spacePressed,
       activeTool,
       placingShapeType,
+      placingContainerType,
       scene,
       dispatch,
       selectOnly,
@@ -1327,7 +1413,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           return;
         }
 
-        // Hover transform handles
+        // Hover transform handles (single shape OR group/multi-selection)
         if (selectedIds.length === 1) {
           const single = scene.shapeMap.get(selectedIds[0]);
           if (single && !single.locked) {
@@ -1336,6 +1422,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             if (hitHandle) {
               setCursorStyle(cursorForHandle(hitHandle));
               return;
+            }
+          }
+        } else if (selectedIds.length > 1) {
+          const unlockedShapes = selectedIds
+            .map((id) => scene.shapeMap.get(id))
+            .filter((s): s is ShapeNode => Boolean(s && !s.locked));
+          if (unlockedShapes.length >= 2) {
+            const merged = mergeRects(unlockedShapes.map((s) => getShapeAABB(s)));
+            if (merged) {
+              const hitHandle = hitTestTransformHandles(
+                world,
+                getRectResizeHandles(merged),
+                viewport.zoom,
+                8
+              );
+              if (hitHandle) {
+                setCursorStyle(cursorForHandle(hitHandle));
+                return;
+              }
             }
           }
         }
@@ -1553,6 +1658,27 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         );
         dispatch(
           createUpdateContainerCommand(drag.containerId, nextRect, drag.coalesceKey)
+        );
+        return;
+      }
+
+      if (drag.kind === 'resize-group') {
+        const dx = snapValue(world.x - drag.startWorld.x, gridSize, snapEnabled);
+        const dy = snapValue(world.y - drag.startWorld.y, gridSize, snapEnabled);
+        const nextBounds = computeResizedRect(
+          drag.initialBounds,
+          drag.handle,
+          { x: dx, y: dy },
+          e.shiftKey
+        );
+        dispatch(
+          createScaleNodesCommand(
+            drag.shapeSnapshots,
+            drag.connectorSnapshots,
+            drag.initialBounds,
+            nextBounds,
+            drag.coalesceKey
+          )
         );
         return;
       }

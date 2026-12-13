@@ -60,7 +60,7 @@ const ShapeThumb: React.FC<{ def: ShapeDefinition }> = ({ def }) => {
       : (def.defaultStyle.stroke ?? '#4F46E5');
 
   return (
-    <svg viewBox={viewBox} className="h-7 w-11 shrink-0 overflow-hidden">
+    <svg viewBox={viewBox} className="pointer-events-none h-7 w-11 shrink-0 overflow-hidden select-none">
       <path
         d={ir.outline}
         fill={fill}
@@ -97,8 +97,10 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
 
   const activeTool = useEditorStore((s) => s.activeTool);
   const placingShapeType = useEditorStore((s) => s.placingShapeType);
+  const placingContainerType = useEditorStore((s) => s.placingContainerType);
   const favoriteShapes = useEditorStore((s) => s.favoriteShapes);
   const startPlacingShape = useEditorStore((s) => s.startPlacingShape);
+  const startPlacingContainer = useEditorStore((s) => s.startPlacingContainer);
   const toggleFavoriteShape = useEditorStore((s) => s.toggleFavoriteShape);
 
   const [query, setQuery] = useState('');
@@ -152,14 +154,14 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
         onClick={() => startPlacingShape(def.type)}
         onDoubleClick={() => onInsertAtCenter(def.type)}
         title={`${label} — Drag, Click, or Double-click`}
-        className={`group relative flex cursor-grab flex-col items-center gap-1 rounded-control border p-1.5 text-center transition-colors active:cursor-grabbing ${
+        className={`group relative flex select-none cursor-grab flex-col items-center gap-1 rounded-control border p-1.5 text-center transition-all active:scale-[0.98] active:cursor-grabbing ${
           isPlacing
-            ? 'border-primary bg-primary-soft text-primary'
-            : 'border-border hover:border-primary/60 hover:bg-primary-soft/50'
+            ? 'border-primary bg-primary-soft text-primary shadow-sm'
+            : 'border-border hover:border-primary/70 hover:bg-primary-soft/50 hover:shadow-sm'
         }`}
       >
         {def.isCustom && (
-          <div className="absolute left-1 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+          <div className="pointer-events-none absolute left-1 top-1 z-10 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100">
             {def.customRecord && onEditCustomShape && (
               <button
                 type="button"
@@ -167,7 +169,7 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
                   e.stopPropagation();
                   onEditCustomShape(def.customRecord!, def.customScope ?? 'project');
                 }}
-                className="rounded bg-panel/90 p-0.5 text-muted hover:text-primary"
+                className="cursor-pointer rounded bg-panel/90 p-0.5 text-muted hover:text-primary"
                 title="Edit Shape Kustom"
                 aria-label={`Edit ${label}`}
               >
@@ -181,7 +183,7 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
                   e.stopPropagation();
                   onDeleteCustomShape(def.type, def.customScope ?? 'project');
                 }}
-                className="rounded bg-panel/90 p-0.5 text-muted hover:text-danger"
+                className="cursor-pointer rounded bg-panel/90 p-0.5 text-muted hover:text-danger"
                 title="Hapus Shape Kustom"
                 aria-label={`Delete ${label}`}
               >
@@ -196,17 +198,21 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
             e.stopPropagation();
             toggleFavoriteShape(def.type);
           }}
-          className={`absolute right-1 top-1 rounded p-0.5 ${
-            isFav ? 'text-warning opacity-100' : 'text-muted opacity-0 group-hover:opacity-100'
+          className={`absolute right-1 top-1 z-10 cursor-pointer rounded p-0.5 transition-opacity ${
+            isFav
+              ? 'pointer-events-auto text-warning opacity-100'
+              : 'pointer-events-none text-muted opacity-0 group-hover:pointer-events-auto group-hover:opacity-100'
           }`}
           title="Favorite"
         >
           <Star className={`h-2.5 w-2.5 ${isFav ? 'fill-current' : ''}`} />
         </button>
         <ShapeThumb def={def} />
-        <span className="w-full truncate text-[11px] leading-tight">{label}</span>
+        <span className="pointer-events-none w-full truncate text-[11px] leading-tight">
+          {label}
+        </span>
         {scopeLabel && (
-          <span className="rounded bg-primary-soft px-1 text-[9px] font-medium text-primary">
+          <span className="pointer-events-none rounded bg-primary-soft px-1 text-[9px] font-medium text-primary">
             {scopeLabel}
           </span>
         )}
@@ -353,6 +359,8 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
               <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
                 {CONTAINER_DEFINITIONS.map((c) => {
                   const label = lang === 'id' ? c.labelId : c.labelEn;
+                  const isPlacingCont =
+                    activeTool === 'place' && placingContainerType === c.containerType;
                   return (
                     <div
                       key={c.containerType}
@@ -364,12 +372,17 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
                         );
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
+                      onClick={() => startPlacingContainer(c.containerType)}
                       onDoubleClick={() => onInsertContainerAtCenter(c.containerType)}
-                      title={`${label} — Drag or Double-click`}
-                      className="flex cursor-grab flex-col items-center gap-1 rounded-control border border-dashed border-border p-1.5 text-center hover:border-primary/60 hover:bg-primary-soft/50 active:cursor-grabbing"
+                      title={`${label} — Drag, Click, or Double-click`}
+                      className={`flex select-none cursor-grab flex-col items-center gap-1 rounded-control border border-dashed p-1.5 text-center transition-all active:scale-[0.98] active:cursor-grabbing ${
+                        isPlacingCont
+                          ? 'border-primary bg-primary-soft text-primary shadow-sm'
+                          : 'border-border hover:border-primary/70 hover:bg-primary-soft/50 hover:shadow-sm'
+                      }`}
                     >
-                      <Box className="h-5 w-5 text-primary/80" />
-                      <span className="w-full truncate text-[11px] leading-tight">
+                      <Box className="pointer-events-none h-5 w-5 text-primary/80" />
+                      <span className="pointer-events-none w-full truncate text-[11px] leading-tight">
                         {label}
                       </span>
                     </div>

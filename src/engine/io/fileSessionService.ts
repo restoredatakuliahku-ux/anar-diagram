@@ -79,6 +79,29 @@ export function buildSuggestedFfdFilename(title: string): string {
   return `${base || 'nodo-diagram'}.ffd`;
 }
 
+/**
+ * Extracts a clean display project title from a saved filename (e.g. "Arsitektur v2.ffd" -> "Arsitektur v2").
+ */
+export function deriveProjectTitleFromFilename(fileName: string): string {
+  const base = fileName
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/\.(ffd|json)$/i, '')
+    .trim();
+  return base || 'Untitled Diagram';
+}
+
+export function shouldSyncTitleOnSave(currentTitle: string, forceSaveAs: boolean): boolean {
+  if (forceSaveAs) return true;
+  const normalized = currentTitle.trim().toLowerCase();
+  return (
+    !normalized ||
+    normalized === 'untitled diagram' ||
+    normalized === 'flowforge poc' ||
+    normalized === 'nodo diagram'
+  );
+}
+
 function getPickerWindow(): PickerWindow | null {
   return typeof window !== 'undefined' ? (window as unknown as PickerWindow) : null;
 }
@@ -130,16 +153,18 @@ async function writeBytesToTauriPath(path: string, bytes: Uint8Array): Promise<v
  *   to a Tauri path, returns `{ status: 'needs-fallback-dialog' }` so the UI can show a clean Save As dialog.
  */
 export async function saveProjectBytes(
-  bytes: Uint8Array,
+  bytesOrBuilder: Uint8Array | ((chosenFileName: string) => Uint8Array),
   suggestedTitle: string,
   forceSaveAs = false
 ): Promise<SaveFileResult> {
   const w = getPickerWindow();
+  const resolveBytes = (chosenFileName: string): Uint8Array =>
+    typeof bytesOrBuilder === 'function' ? bytesOrBuilder(chosenFileName) : bytesOrBuilder;
 
   // 1. Direct in-place save when already bound (and not Save As)
   if (!forceSaveAs && activeBinding) {
     if (activeBinding.kind === 'tauri-path' && activeBinding.path && w?.__TAURI_INTERNALS__) {
-      await writeBytesToTauriPath(activeBinding.path, bytes);
+      await writeBytesToTauriPath(activeBinding.path, resolveBytes(activeBinding.name));
       return {
         status: 'saved',
         fileName: activeBinding.name,
@@ -149,7 +174,7 @@ export async function saveProjectBytes(
     }
     if (activeBinding.kind === 'fs-handle' && activeBinding.handle) {
       try {
-        await writeBytesToHandle(activeBinding.handle, bytes);
+        await writeBytesToHandle(activeBinding.handle, resolveBytes(activeBinding.name));
         return {
           status: 'saved',
           fileName: activeBinding.name,
@@ -176,7 +201,7 @@ export async function saveProjectBytes(
           },
         ],
       });
-      await writeBytesToHandle(handle, bytes);
+      await writeBytesToHandle(handle, resolveBytes(handle.name));
       const nextBinding: ActiveFileBinding = {
         kind: 'fs-handle',
         name: handle.name,

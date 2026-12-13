@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   ConnectorEndpoint,
+  ContainerNode,
   DiagramNode,
   NodeStyle,
   Point,
@@ -33,6 +34,7 @@ export interface EditorStoreState {
   hoveredId: string | null;
   activeTool: EditorTool;
   placingShapeType: string | null;
+  placingContainerType: ContainerNode['containerType'] | null;
   favoriteShapes: string[];
   smartGuidesEnabled: boolean;
   validateDangling: boolean;
@@ -60,6 +62,7 @@ export interface EditorStoreState {
   setHoveredId: (id: string | null) => void;
   setActiveTool: (tool: EditorTool) => void;
   startPlacingShape: (shapeType: string) => void;
+  startPlacingContainer: (containerType: ContainerNode['containerType']) => void;
   toggleFavoriteShape: (shapeType: string) => void;
   setSmartGuidesEnabled: (enabled: boolean) => void;
   setValidateDangling: (enabled: boolean) => void;
@@ -90,6 +93,7 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
   hoveredId: null,
   activeTool: 'select',
   placingShapeType: null,
+  placingContainerType: null,
   favoriteShapes: ['process', 'decision', 'terminator', 'database', 'router'],
   smartGuidesEnabled: true,
   validateDangling: true,
@@ -127,12 +131,20 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
     set({
       activeTool,
       placingShapeType: activeTool === 'place' ? get().placingShapeType : null,
+      placingContainerType: activeTool === 'place' ? get().placingContainerType : null,
       draftConnector: null,
     }),
   startPlacingShape: (shapeType) =>
     set({
       activeTool: 'place',
       placingShapeType: shapeType,
+      placingContainerType: null,
+    }),
+  startPlacingContainer: (containerType) =>
+    set({
+      activeTool: 'place',
+      placingShapeType: null,
+      placingContainerType: containerType,
     }),
   toggleFavoriteShape: (shapeType) =>
     set((state) => ({

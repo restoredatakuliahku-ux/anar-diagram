@@ -102,19 +102,52 @@ body,
   font-size: 13px;
 }
 
+.nodo-print-root {
+  display: none;
+}
+
 @media print {
-  header,
-  aside,
-  footer,
-  [role='dialog'],
-  [role='status'],
-  .no-print {
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  #root {
     display: none !important;
   }
-  main {
-    position: fixed !important;
-    inset: 0 !important;
-    width: 100vw !important;
-    height: 100vh !important;
+
+  .nodo-print-root {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+  }
+
+  .nodo-print-page {
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    break-after: page;
+    page-break-after: always;
+    overflow: hidden;
+    background: #ffffff;
+  }
+
+  .nodo-print-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .nodo-print-svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    max-width: 100vw;
+    max-height: 100vh;
   }
 }

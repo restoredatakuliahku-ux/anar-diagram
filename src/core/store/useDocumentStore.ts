@@ -22,6 +22,7 @@ export interface DocumentStoreState {
   undo: () => void;
   redo: () => void;
   replaceDocument: (doc: FlowForgeDocument) => void;
+  setDocumentTitleSilent: (title: string) => void;
   markClean: () => void;
 }
 
@@ -67,6 +68,18 @@ export const useDocumentStore = create<DocumentStoreState>((set) => ({
       document: deduplicateDocumentNodes(doc),
       history: { past: [], future: [], maxSteps: DEFAULT_MAX_HISTORY },
       dirty: false,
+    }),
+
+  setDocumentTitleSilent: (title) =>
+    set((state) => {
+      const trimmed = title.trim();
+      if (!trimmed || state.document.title === trimmed) return state;
+      return {
+        document: {
+          ...state.document,
+          title: trimmed,
+        },
+      };
     }),
 
   markClean: () => set({ dirty: false }),

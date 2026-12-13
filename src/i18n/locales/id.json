@@ -1,7 +1,7 @@
 {
   "app": {
     "name": "Nodo",
-    "phaseBadge": "v1.2.0"
+    "phaseBadge": "v1.3.0"
   },
   "toolbar": {
     "select": "Pilih (V)",

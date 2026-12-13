@@ -8,6 +8,8 @@ import {
   exportPageToRasterBlob,
 } from '@/engine/export/rasterPdfExporter';
 import { packFfdArchive } from '@/engine/io/ffdCodec';
+import { collectDocumentAssetBlobs } from '@/engine/io/assetCache';
+import { printDiagram } from '@/engine/export/printEngine';
 import { downloadBytes } from '@/engine/io/persistenceService';
 import { useEditorStore } from '@/core/store/useEditorStore';
 
@@ -95,7 +97,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
           'application/json'
         );
       } else if (format === 'ffd') {
-        const zipBytes = packFfdArchive(doc);
+        const zipBytes = packFfdArchive(doc, collectDocumentAssetBlobs(doc));
         downloadBytes(zipBytes, `${baseName}.ffd`, 'application/zip');
       }
       showToast(`Ekspor ${format.toUpperCase()} selesai`);
@@ -161,8 +163,8 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
                 <option value="selection" disabled={selectedIds.length === 0}>
                   Seleksi ({selectedIds.length} objek)
                 </option>
-                <option value="all" disabled={format !== 'pdf'}>
-                  Semua Halaman ({doc.pages.length} halaman — PDF)
+                <option value="all" disabled={doc.pages.length < 2 && format !== 'pdf'}>
+                  Semua Halaman ({doc.pages.length} halaman — PDF / Cetak)
                 </option>
               </select>
             </label>
@@ -212,8 +214,14 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
-                title={`Cetak native (${tileInfo.cols}×${tileInfo.rows} lembar)`}
+                onClick={() =>
+                  printDiagram(doc, {
+                    area,
+                    activePage,
+                    selectedIds,
+                  })
+                }
+                title={`Cetak vektor (${area === 'all' ? `${doc.pages.length} halaman` : `${tileInfo.cols}×${tileInfo.rows} lembar`})`}
                 className="flex h-8 items-center gap-1.5 rounded-control border border-border px-3 hover:bg-primary-soft"
               >
                 <Printer className="h-3.5 w-3.5" />

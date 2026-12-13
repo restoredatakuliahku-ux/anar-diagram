@@ -267,6 +267,114 @@ export function createMoveNodesCommand(
   };
 }
 
+export interface GroupShapeSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface GroupConnectorSnapshot {
+  id: string;
+  fromFree?: { x: number; y: number };
+  toFree?: { x: number; y: number };
+  waypoints: Array<{ x: number; y: number }>;
+}
+
+/**
+ * Proportionally scales a Group or Multi-Selection of shapes (and internal connector
+ * waypoints / free endpoints) from `initialBounds` into `targetBounds` in one
+ * coalesced, 100% Undo/Redo-reversible command (Phase 14).
+ */
+export function createScaleNodesCommand(
+  shapeSnapshots: GroupShapeSnapshot[],
+  connectorSnapshots: GroupConnectorSnapshot[],
+  initialBounds: { x: number; y: number; w: number; h: number },
+  targetBounds: { x: number; y: number; w: number; h: number },
+  coalesceKey?: string
+): DocumentCommand {
+  const shapeSnapMap = new Map(shapeSnapshots.map((s) => [s.id, s]));
+  const connSnapMap = new Map(connectorSnapshots.map((c) => [c.id, c]));
+
+  return {
+    type: 'nodes.scaleGroup',
+    label: 'Resize group',
+    coalesceKey,
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page || shapeSnapshots.length === 0) return;
+
+      const baseW = Math.max(1, initialBounds.w);
+      const baseH = Math.max(1, initialBounds.h);
+      const rawSx = targetBounds.w / baseW;
+      const rawSy = targetBounds.h / baseH;
+      if (!Number.isFinite(rawSx) || !Number.isFinite(rawSy)) return;
+
+      // Ensure no individual shape collapses below MIN_SHAPE_SIZE
+      let minSx = 0.05;
+      let minSy = 0.05;
+      for (const s of shapeSnapshots) {
+        if (s.w > 0) minSx = Math.max(minSx, MIN_SHAPE_SIZE / s.w);
+        if (s.h > 0) minSy = Math.max(minSy, MIN_SHAPE_SIZE / s.h);
+      }
+      const sx = Math.max(minSx, rawSx);
+      const sy = Math.max(minSy, rawSy);
+
+      // Anchor X/Y properly when clamped to minimum scale
+      const actualW = baseW * sx;
+      const actualH = baseH * sy;
+      const movedLeft = Math.abs(targetBounds.x - initialBounds.x) > 0.5;
+      const movedTop = Math.abs(targetBounds.y - initialBounds.y) > 0.5;
+      const originX = movedLeft
+        ? initialBounds.x + initialBounds.w - actualW
+        : targetBounds.x;
+      const originY = movedTop
+        ? initialBounds.y + initialBounds.h - actualH
+        : targetBounds.y;
+
+      const mapX = (px: number) => originX + (px - initialBounds.x) * sx;
+      const mapY = (py: number) => originY + (py - initialBounds.y) * sy;
+
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        for (const node of layer.nodes) {
+          if (node.locked) continue;
+          if (node.kind === 'shape') {
+            const snap = shapeSnapMap.get(node.id);
+            if (!snap) continue;
+            node.x = Math.round(mapX(snap.x));
+            node.y = Math.round(mapY(snap.y));
+            node.w = Math.max(MIN_SHAPE_SIZE, Math.round(snap.w * sx));
+            node.h = Math.max(MIN_SHAPE_SIZE, Math.round(snap.h * sy));
+          } else if (node.kind === 'connector') {
+            const snap = connSnapMap.get(node.id);
+            if (!snap) continue;
+            if (snap.fromFree && node.from.kind === 'free') {
+              node.from.point = {
+                x: Math.round(mapX(snap.fromFree.x)),
+                y: Math.round(mapY(snap.fromFree.y)),
+              };
+            }
+            if (snap.toFree && node.to.kind === 'free') {
+              node.to.point = {
+                x: Math.round(mapX(snap.toFree.x)),
+                y: Math.round(mapY(snap.toFree.y)),
+              };
+            }
+            if (snap.waypoints.length > 0) {
+              node.waypoints = snap.waypoints.map((wp) => ({
+                x: Math.round(mapX(wp.x)),
+                y: Math.round(mapY(wp.y)),
+              }));
+            }
+          }
+        }
+      }
+    },
+  };
+}
+
 export interface ShapeGeometryPatch {
   x?: number;
   y?: number;

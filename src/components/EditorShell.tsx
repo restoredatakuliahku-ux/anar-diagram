@@ -202,10 +202,13 @@ import {
 import {
   buildSuggestedFfdFilename,
   clearActiveFileBinding,
+  deriveProjectTitleFromFilename,
   openProjectFileWithPicker,
   saveProjectBytes,
   setActiveFileBinding,
+  shouldSyncTitleOnSave,
 } from '@/engine/io/fileSessionService';
+import { printDiagram } from '@/engine/export/printEngine';
 import type { FlowForgeDocument } from '@/core/model/types';
 
 let idCounter = 1;
@@ -249,6 +252,7 @@ export const EditorShell: React.FC = () => {
   const undo = useDocumentStore((s) => s.undo);
   const redo = useDocumentStore((s) => s.redo);
   const replaceDocument = useDocumentStore((s) => s.replaceDocument);
+  const setDocumentTitleSilent = useDocumentStore((s) => s.setDocumentTitleSilent);
   const markClean = useDocumentStore((s) => s.markClean);
 
   const selectedIds = useEditorStore((s) => s.selectedIds);
@@ -806,6 +810,10 @@ export const EditorShell: React.FC = () => {
     [clearSelection, replaceDocument, setViewport, showToast]
   );
 
+  useEffect(() => {
+    document.title = `${doc.title}${dirty ? ' •' : ''} — ${t('app.name')}`;
+  }, [doc.title, dirty, t]);
+
   // Warn before closing tab/window with unsaved edits (Visio / Word style)
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -821,8 +829,20 @@ export const EditorShell: React.FC = () => {
     async (forceSaveAs = false) => {
       try {
         const assetBlobs = collectDocumentAssetBlobs(doc);
-        const zipBytes = packFfdArchive(doc, assetBlobs);
-        const result = await saveProjectBytes(zipBytes, doc.title, forceSaveAs);
+        let savedDocSnapshot = doc;
+        const result = await saveProjectBytes(
+          (chosenName) => {
+            const derived = deriveProjectTitleFromFilename(chosenName);
+            const nextTitle = shouldSyncTitleOnSave(doc.title, forceSaveAs)
+              ? derived
+              : doc.title;
+            savedDocSnapshot =
+              nextTitle !== doc.title ? { ...doc, title: nextTitle } : doc;
+            return packFfdArchive(savedDocSnapshot, assetBlobs);
+          },
+          doc.title,
+          forceSaveAs
+        );
 
         if (result.status === 'cancelled') {
           return;
@@ -836,9 +856,16 @@ export const EditorShell: React.FC = () => {
         }
 
         const savedName = result.fileName || buildSuggestedFfdFilename(doc.title);
+        if (savedDocSnapshot.title !== doc.title) {
+          setDocumentTitleSilent(savedDocSnapshot.title);
+        }
         setCurrentFileName(savedName);
         markClean();
-        await upsertRecentFile(savedName, doc.title, JSON.stringify(doc));
+        await upsertRecentFile(
+          savedName,
+          savedDocSnapshot.title,
+          JSON.stringify(savedDocSnapshot)
+        );
         await clearAutosaveSession(doc.id);
         setRecoveryEntry(null);
         showToast(
@@ -852,24 +879,30 @@ export const EditorShell: React.FC = () => {
         );
       }
     },
-    [doc, currentFileName, markClean, showToast]
+    [doc, currentFileName, setDocumentTitleSilent, markClean, showToast]
   );
 
   const handleConfirmFallbackSaveAs = useCallback(async () => {
     const raw = saveAsFilenameDraft.trim() || buildSuggestedFfdFilename(doc.title);
     const filename = raw.toLowerCase().endsWith('.ffd') ? raw : `${raw}.ffd`;
-    const assetBlobs = collectDocumentAssetBlobs(doc);
-    const zipBytes = packFfdArchive(doc, assetBlobs);
+    const derivedTitle = deriveProjectTitleFromFilename(filename);
+    const savedDoc =
+      derivedTitle && derivedTitle !== doc.title ? { ...doc, title: derivedTitle } : doc;
+    const assetBlobs = collectDocumentAssetBlobs(savedDoc);
+    const zipBytes = packFfdArchive(savedDoc, assetBlobs);
     downloadBytes(zipBytes, filename, 'application/zip');
     setActiveFileBinding({ kind: 'virtual', name: filename });
+    if (savedDoc.title !== doc.title) {
+      setDocumentTitleSilent(savedDoc.title);
+    }
     setCurrentFileName(filename);
     markClean();
-    await upsertRecentFile(filename, doc.title, JSON.stringify(doc));
+    await upsertRecentFile(filename, savedDoc.title, JSON.stringify(savedDoc));
     await clearAutosaveSession(doc.id);
     setRecoveryEntry(null);
     setSaveAsModalOpen(false);
     showToast(`Tersimpan sebagai ${filename}`);
-  }, [saveAsFilenameDraft, doc, markClean, showToast]);
+  }, [saveAsFilenameDraft, doc, setDocumentTitleSilent, markClean, showToast]);
 
   const processOpenedFile = useCallback(
     async (file: File, preserveBinding = false) => {
@@ -1180,7 +1213,7 @@ export const EditorShell: React.FC = () => {
       }
       if (mod && key === 'p') {
         e.preventDefault();
-        window.print();
+        printDiagram(doc, { area: 'page', activePage, selectedIds });
         return;
       }
       if (mod && (key === 'f' || key === 'h')) {
@@ -1357,6 +1390,8 @@ export const EditorShell: React.FC = () => {
   }, [
     undo,
     redo,
+    doc,
+    activePage,
     scene,
     setSelection,
     handleCopy,

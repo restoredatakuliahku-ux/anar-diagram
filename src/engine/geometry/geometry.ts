@@ -295,6 +295,20 @@ export function computeResizedRect(
   return { x: left, y: top, w, h };
 }
 
+export function getRectResizeHandles(rect: Rect): HandlePosition[] {
+  const { x, y, w, h } = rect;
+  return [
+    { id: 'nw', point: { x, y } },
+    { id: 'n', point: { x: x + w / 2, y } },
+    { id: 'ne', point: { x: x + w, y } },
+    { id: 'e', point: { x: x + w, y: y + h / 2 } },
+    { id: 'se', point: { x: x + w, y: y + h } },
+    { id: 's', point: { x: x + w / 2, y: y + h } },
+    { id: 'sw', point: { x, y: y + h } },
+    { id: 'w', point: { x, y: y + h / 2 } },
+  ];
+}
+
 export function snapValue(value: number, gridSize: number, enabled: boolean): number {
   if (!enabled || gridSize <= 0) return value;
   return Math.round(value / gridSize) * gridSize;
