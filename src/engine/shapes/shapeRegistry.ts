@@ -18,7 +18,9 @@ import {
 import { createDefaultSwimlaneData } from '@/engine/domains/swimlane';
 import {
   buildCustomShapeOutline,
+  buildCustomShapeSubLayers,
   type CustomShapeFallbackData,
+  type CustomShapeSubLayerIR,
 } from '@/engine/shapes/customShapeStore';
 
 export type ShapeCategory =
@@ -41,6 +43,8 @@ export interface ShapePathIR {
   outline: string;
   /** Optional internal detail strokes (e.g., cylinder rim, subprocess bars, network glyph) */
   details?: string[];
+  /** Optional multi-element custom shape sub-layers (Phase 20) */
+  subLayers?: CustomShapeSubLayerIR[];
 }
 
 export interface ShapeDefinition {
@@ -1280,6 +1284,7 @@ export function createDefinitionFromCustomRecord(
     pathBoxH: record.pathBoxH ?? record.defaultH ?? 96,
     vertices: record.vertices ? record.vertices.map((v) => ({ ...v })) : undefined,
     closed: record.closed !== false,
+    elements: record.elements ? structuredClone(record.elements) : undefined,
   };
   const savedPorts =
     record.ports && record.ports.length > 0
@@ -1306,6 +1311,7 @@ export function createDefinitionFromCustomRecord(
     createPorts: () => savedPorts.map((p) => ({ ...p })),
     buildIR: (w, h) => ({
       outline: buildCustomShapeOutline(fallback, w, h),
+      subLayers: buildCustomShapeSubLayers(fallback, w, h),
     }),
     createInitialData: () => ({
       customShapeFallback: structuredClone(fallback),
@@ -1372,8 +1378,16 @@ export function buildShapePathIR(
   }
   // Safe fallback: if a custom shape was deleted from Library, existing canvas nodes stay intact!
   const fallback = shape.data?.customShapeFallback as CustomShapeFallbackData | undefined;
-  if (fallback && (fallback.pathD || (fallback.vertices && fallback.vertices.length >= 2))) {
-    return { outline: buildCustomShapeOutline(fallback, shape.w, shape.h) };
+  if (
+    fallback &&
+    (fallback.pathD ||
+      (fallback.vertices && fallback.vertices.length >= 2) ||
+      (fallback.elements && fallback.elements.length > 0))
+  ) {
+    return {
+      outline: buildCustomShapeOutline(fallback, shape.w, shape.h),
+      subLayers: buildCustomShapeSubLayers(fallback, shape.w, shape.h),
+    };
   }
   return REGISTRY_MAP.get('rect')!.buildIR(shape.w, shape.h, shape.style.cornerRadius);
 }

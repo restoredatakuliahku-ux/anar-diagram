@@ -9,12 +9,13 @@ import type {
 import type { FlattenedScene } from '@/core/model/sceneHelpers';
 import type { DraftConnectorState } from '@/core/store/useEditorStore';
 import {
+  computeOrientedBounds,
   degToRad,
   getRectResizeHandles,
+  getRectRotateHandle,
   getShapeAABB,
   getShapeCenter,
   getShapeTransformHandles,
-  mergeRects,
   worldToScreen,
   type ViewportTransform,
 } from '@/engine/geometry/geometry';
@@ -80,6 +81,8 @@ export interface OverlayRenderState {
   editingNodeId?: string | null;
   routedWaypoints?: Map<string, Point[]>;
   validateDangling: boolean;
+  /** Oriented bounding box preview while actively rotating a Group or Multi-Selection */
+  groupRotationPreview?: { bounds: Rect; rotationDeg: number } | null;
 }
 
 function drawRoundedPillRect(
@@ -231,7 +234,11 @@ export function renderGridLayer(
 
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = isDarkUi ? '#101216' : '#EEF0F4';
+  const defaultSurround = isDarkUi ? '#101216' : '#EEF0F4';
+  const surroundColor = doc.theme.canvasSurroundColor || defaultSurround;
+  ctx.fillStyle = page?.size.showBounds
+    ? surroundColor
+    : doc.theme.canvasSurroundColor || doc.theme.pageBackground || defaultSurround;
   ctx.fillRect(0, 0, width, height);
 
   ctx.translate(viewport.offsetX, viewport.offsetY);
@@ -268,15 +275,15 @@ export function renderGridLayer(
         ctx.moveTo(viewRect.x, gy);
         ctx.lineTo(endX, gy);
       }
-      ctx.strokeStyle = isDarkUi
-        ? 'rgba(154,161,174,0.12)'
-        : 'rgba(100,116,139,0.16)';
+      ctx.strokeStyle =
+        page.grid.color ||
+        (isDarkUi ? 'rgba(154,161,174,0.12)' : 'rgba(100,116,139,0.16)');
       ctx.lineWidth = 1 / viewport.zoom;
       ctx.stroke();
     } else {
-      ctx.fillStyle = isDarkUi
-        ? 'rgba(154,161,174,0.24)'
-        : 'rgba(100,116,139,0.28)';
+      ctx.fillStyle =
+        page.grid.color ||
+        (isDarkUi ? 'rgba(154,161,174,0.24)' : 'rgba(100,116,139,0.28)');
       const dotSize = Math.max(1 / viewport.zoom, 1.4 / viewport.zoom);
       for (let gx = startX; gx <= endX; gx += step) {
         for (let gy = startY; gy <= endY; gy += step) {
@@ -649,10 +656,23 @@ function hashJitter(seed: string, idx: number): number {
 /**
  * Bounded Path2D cache to eliminate per-frame SVG path parsing & GC churn on 2,000+ shapes.
  */
-const MAX_PATH2D_CACHE = 512;
-const path2DCache = new Map<string, { outline: Path2D; details?: Path2D[] }>();
+interface CachedPath2DEntry {
+  outline: Path2D;
+  details?: Path2D[];
+  subLayers?: Array<{
+    path: Path2D;
+    fill?: string;
+    stroke?: string;
+    strokeWidth?: number;
+    strokeDash?: 'solid' | 'dashed' | 'dotted';
+    closed?: boolean;
+  }>;
+}
 
-function getCachedShapePaths(s: ShapeNode): { outline: Path2D; details?: Path2D[] } {
+const MAX_PATH2D_CACHE = 512;
+const path2DCache = new Map<string, CachedPath2DEntry>();
+
+function getCachedShapePaths(s: ShapeNode): CachedPath2DEntry {
   const rev = getShapeRegistryRevision();
   const hasFallback = Boolean((s.data as Record<string, unknown> | undefined)?.customShapeFallback);
   const key = `${rev}:${hasFallback ? s.id : s.shapeType}:${Math.round(s.w)}:${Math.round(s.h)}:${Math.round(s.style.cornerRadius ?? 0)}`;
@@ -660,9 +680,19 @@ function getCachedShapePaths(s: ShapeNode): { outline: Path2D; details?: Path2D[
   if (cached) return cached;
 
   const ir = buildShapePathIR(s);
-  const entry = {
+  const entry: CachedPath2DEntry = {
     outline: new Path2D(ir.outline),
     details: ir.details ? ir.details.map((d) => new Path2D(d)) : undefined,
+    subLayers: ir.subLayers
+      ? ir.subLayers.map((sl) => ({
+          path: new Path2D(sl.d),
+          fill: sl.fill,
+          stroke: sl.stroke,
+          strokeWidth: sl.strokeWidth,
+          strokeDash: sl.strokeDash,
+          closed: sl.closed,
+        }))
+      : undefined,
   };
   if (path2DCache.size >= MAX_PATH2D_CACHE) {
     const oldestKey = path2DCache.keys().next().value;
@@ -864,8 +894,59 @@ export function renderContentLayer(
     const cachedPaths = getCachedShapePaths(s);
     const outlinePath = cachedPaths.outline;
     const isImg = isImageShape(s);
+    const hasSubLayers = Boolean(cachedPaths.subLayers && cachedPaths.subLayers.length > 0 && !isImg);
 
-    if (s.style.fill && s.style.fillType !== 'none' && s.style.fillType !== 'image' && s.style.fill !== 'transparent') {
+    if (hasSubLayers && cachedPaths.subLayers) {
+      const nodeFillEnabled =
+        Boolean(s.style.fill) &&
+        s.style.fillType !== 'none' &&
+        s.style.fillType !== 'image' &&
+        s.style.fill !== 'transparent';
+      const nodeStrokeW = s.style.strokeWidth ?? 1.5;
+      const nodeStrokeColor =
+        nodeStrokeW > 0 && s.style.stroke && s.style.stroke !== 'transparent'
+          ? s.style.stroke
+          : null;
+
+      for (const layer of cachedPaths.subLayers) {
+        const layerFill =
+          layer.fill === 'none' || !layer.closed
+            ? null
+            : layer.fill && layer.fill !== 'inherit'
+              ? layer.fill
+              : nodeFillEnabled
+                ? s.style.fill!
+                : null;
+        if (layerFill) {
+          ctx.fillStyle = layerFill;
+          ctx.fill(layer.path);
+        }
+
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+
+        const layerStroke =
+          layer.stroke === 'none'
+            ? null
+            : layer.stroke && layer.stroke !== 'inherit'
+              ? layer.stroke
+              : nodeStrokeColor;
+        const layerSw = layer.strokeWidth ?? nodeStrokeW;
+        if (layerStroke && layerSw > 0) {
+          const dashMode = layer.strokeDash ?? s.style.strokeDash;
+          if (dashMode === 'dashed') ctx.setLineDash([6, 4]);
+          else if (dashMode === 'dotted') ctx.setLineDash([2, 3]);
+          else ctx.setLineDash([]);
+          ctx.strokeStyle = layerStroke;
+          ctx.lineWidth = layerSw;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.stroke(layer.path);
+          ctx.setLineDash([]);
+        }
+      }
+    } else if (s.style.fill && s.style.fillType !== 'none' && s.style.fillType !== 'image' && s.style.fill !== 'transparent') {
       if (s.style.fillType === 'linear-gradient') {
         const grad = ctx.createLinearGradient(-s.w / 2, -s.h / 2, s.w / 2, s.h / 2);
         grad.addColorStop(0, s.style.fill);
@@ -929,7 +1010,7 @@ export function renderContentLayer(
     else ctx.setLineDash([]);
 
     const strokeW = s.style.strokeWidth ?? 1.5;
-    if (strokeW > 0 && s.style.stroke && s.style.stroke !== 'transparent') {
+    if (!hasSubLayers && strokeW > 0 && s.style.stroke && s.style.stroke !== 'transparent') {
       ctx.strokeStyle = s.style.stroke;
       ctx.lineWidth = strokeW;
       ctx.stroke(outlinePath);
@@ -1310,15 +1391,22 @@ export function renderOverlayLayer(
         ctx.restore();
       }
       if (!hoveredShape.locked) {
-        drawPortsForShape(
-          ctx,
-          hoveredShape,
-          viewport,
-          accent,
-          overlay.draftConnector?.hoverTarget?.shapeId === hoveredShape.id
-            ? overlay.draftConnector.hoverTarget.portId
-            : undefined
-        );
+        const isSelected = selectedSet.has(hoveredShape.id);
+        const showHoverPorts =
+          !isSelected ||
+          overlay.activeTool === 'connector' ||
+          Boolean(overlay.draftConnector);
+        if (showHoverPorts) {
+          drawPortsForShape(
+            ctx,
+            hoveredShape,
+            viewport,
+            accent,
+            overlay.draftConnector?.hoverTarget?.shapeId === hoveredShape.id
+              ? overlay.draftConnector.hoverTarget.portId
+              : undefined
+          );
+        }
         if (overlay.activeTool === 'select' && !overlay.draftConnector) {
           drawQuickCreateArrows(ctx, hoveredShape, viewport, accent);
         }
@@ -1469,29 +1557,51 @@ export function renderOverlayLayer(
       ctx.restore();
     }
 
-    const merged = mergeRects(selectedShapes.map((s) => getShapeAABB(s)));
-    if (merged) {
-      const isGrouped = scene.groups.some((g) =>
-        g.childIds.some((cid) => selectedSet.has(cid))
-      );
-      const tl = worldToScreen({ x: merged.x, y: merged.y }, viewport);
-      const mw = merged.w * viewport.zoom;
-      const mh = merged.h * viewport.zoom;
+    const matchingGroup = scene.groups.find(
+      (g) =>
+        g.childIds.length > 0 &&
+        g.childIds.every((cid) => selectedSet.has(cid)) &&
+        selectedShapes.every((s) => g.childIds.includes(s.id))
+    );
+    const isGrouped =
+      Boolean(matchingGroup) ||
+      scene.groups.some((g) => g.childIds.some((cid) => selectedSet.has(cid)));
+
+    const activePreview = overlay.groupRotationPreview;
+    const frameRotation = activePreview
+      ? activePreview.rotationDeg
+      : (matchingGroup?.rotation ?? 0);
+    const frameBounds = activePreview
+      ? activePreview.bounds
+      : computeOrientedBounds(selectedShapes, frameRotation);
+
+    if (frameBounds) {
+      const centerWorld = {
+        x: frameBounds.x + frameBounds.w / 2,
+        y: frameBounds.y + frameBounds.h / 2,
+      };
+      const centerScreen = worldToScreen(centerWorld, viewport);
+      const mw = frameBounds.w * viewport.zoom;
+      const mh = frameBounds.h * viewport.zoom;
+
+      // Draw rotated outer bounding frame (rotates 1:1 with the Group / Multi-Selection!)
       ctx.save();
+      ctx.translate(centerScreen.x, centerScreen.y);
+      if (frameRotation) ctx.rotate(degToRad(frameRotation));
       ctx.strokeStyle = primary;
       ctx.lineWidth = 1.5;
       if (isGrouped) {
         ctx.setLineDash([6, 4]);
       }
-      ctx.strokeRect(tl.x, tl.y, mw, mh);
+      ctx.strokeRect(-mw / 2, -mh / 2, mw, mh);
       ctx.setLineDash([]);
       if (isGrouped) {
         const tagText = 'Group';
         ctx.font = '600 10px Inter, system-ui, sans-serif';
         const tw = ctx.measureText(tagText).width + 10;
         const th = 16;
-        const tx = tl.x;
-        const ty = Math.max(4, tl.y - th - 4);
+        const tx = -mw / 2;
+        const ty = -mh / 2 - th - 4;
         ctx.fillStyle = primary;
         ctx.beginPath();
         ctx.roundRect(tx, ty, tw, th, 4);
@@ -1501,22 +1611,49 @@ export function renderOverlayLayer(
         ctx.textBaseline = 'middle';
         ctx.fillText(tagText, tx + 5, ty + th / 2 + 0.5);
       }
+      ctx.restore();
 
-      // 8 proportional resize handles for Group / Multi-Selection (Phase 14)
+      // 8 proportional resize handles + top rotate handle (aligned to the rotated OBB!)
       const anyUnlocked = selectedShapes.some((s) => !s.locked);
       if (anyUnlocked) {
-        const groupHandles = getRectResizeHandles(merged);
+        ctx.save();
+        const groupHandles = getRectResizeHandles(frameBounds, frameRotation);
+        const topMid = groupHandles.find((h) => h.id === 'n');
+        const rotWorld = getRectRotateHandle(frameBounds, viewport.zoom, frameRotation);
+        if (topMid) {
+          const p1 = worldToScreen(topMid.point, viewport);
+          const p2 = worldToScreen(rotWorld, viewport);
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.strokeStyle = primary;
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(p2.x, p2.y, 4.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fill();
+          ctx.strokeStyle = primary;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+
         const sz = 8;
         for (const h of groupHandles) {
           const sp = worldToScreen(h.point, viewport);
+          ctx.save();
+          ctx.translate(sp.x, sp.y);
+          if (frameRotation) ctx.rotate(degToRad(frameRotation));
           ctx.fillStyle = '#FFFFFF';
-          ctx.fillRect(sp.x - sz / 2, sp.y - sz / 2, sz, sz);
+          ctx.fillRect(-sz / 2, -sz / 2, sz, sz);
           ctx.strokeStyle = primary;
           ctx.lineWidth = 1.5;
-          ctx.strokeRect(sp.x - sz / 2, sp.y - sz / 2, sz, sz);
+          ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
+          ctx.restore();
         }
+        ctx.restore();
       }
-      ctx.restore();
     }
   }
 

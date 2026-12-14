@@ -1,12 +1,13 @@
 {
   "app": {
     "name": "Nodo",
-    "phaseBadge": "v1.3.0"
+    "phaseBadge": "v1.4.0"
   },
   "toolbar": {
     "select": "Pilih (V)",
     "pan": "Geser (H)",
     "connector": "Konektor (C)",
+    "line": "Garis (L)",
     "text": "Teks Bebas (T)",
     "save": "Simpan .ffd (Ctrl+S)",
     "saveAs": "Simpan Sebagai (Ctrl+Shift+S)",

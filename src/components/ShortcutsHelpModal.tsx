@@ -12,12 +12,13 @@ interface ShortcutRow {
 const SHORTCUTS: ShortcutRow[] = [
   { actionId: 'Undo / Redo', actionEn: 'Undo / Redo', win: 'Ctrl+Z / Ctrl+Y', mac: '⌘Z / ⇧⌘Z' },
   { actionId: 'Simpan .ffd / Buka .ffd', actionEn: 'Save .ffd / Open .ffd', win: 'Ctrl+S / Ctrl+O', mac: '⌘S / ⌘O' },
+  { actionId: 'Halaman Baru (New Page)', actionEn: 'New Page', win: 'Ctrl+N', mac: '⌘N' },
   { actionId: 'Ekspor (SVG/PNG/PDF)', actionEn: 'Export (SVG/PNG/PDF)', win: 'Ctrl+E', mac: '⌘E' },
   { actionId: 'Command Palette', actionEn: 'Command Palette', win: 'Ctrl+K', mac: '⌘K' },
   { actionId: 'Cari & Ganti Teks', actionEn: 'Find & Replace', win: 'Ctrl+F', mac: '⌘F' },
   { actionId: 'Duplikat / Group / Ungroup', actionEn: 'Duplicate / Group / Ungroup', win: 'Ctrl+D / Ctrl+G / Ctrl+Shift+G', mac: '⌘D / ⌘G / ⇧⌘G' },
   { actionId: 'Quick-Create Shape Terhubung', actionEn: 'Quick-Create Connected Shape', win: 'Tab', mac: 'Tab' },
-  { actionId: 'Tool Pilih / Konektor / Teks / Pan', actionEn: 'Select / Connector / Text / Pan', win: 'V / C / T / H', mac: 'V / C / T / H' },
+  { actionId: 'Tool Pilih / Konektor / Garis / Teks / Pan', actionEn: 'Select / Connector / Line / Text / Pan', win: 'V / C / L / T / H', mac: 'V / C / L / T / H' },
   { actionId: 'Pan Sementara / Zoom Fit', actionEn: 'Temp Pan / Fit to Page', win: 'Space+Drag / Ctrl+0', mac: 'Space+Drag / ⌘0' },
   { actionId: 'Tutup/Buka Panel Library', actionEn: 'Toggle Library Panel', win: 'Ctrl+\\', mac: '⌘\\' },
   { actionId: 'Geser 1px / 10px', actionEn: 'Nudge 1px / 10px', win: 'Arrow / Shift+Arrow', mac: 'Arrow / Shift+Arrow' },
@@ -122,7 +123,7 @@ export const ShortcutsHelpModal: React.FC<{
           <div className="flex items-center justify-between text-[11px] text-muted">
             <span className="flex items-center gap-1">
               <BookOpen className="h-3.5 w-3.5" />
-              Nodo v1.3.0 · 100% Offline-First
+              Nodo v1.4.0 · 100% Offline-First
             </span>
             <span>Tekan ? atau F1 kapan saja untuk membuka panduan ini</span>
           </div>

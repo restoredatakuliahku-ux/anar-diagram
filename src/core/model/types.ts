@@ -38,6 +38,26 @@ export interface CustomShapeVertex {
   smooth?: boolean;
 }
 
+export interface CustomShapeElement {
+  id: string;
+  kind: 'polygon' | 'ellipse' | 'line';
+  label?: string;
+  /** Normalized [-0.5..0.5] vertices for polygon or line */
+  vertices?: CustomShapeVertex[];
+  /** Normalized [-0.5..0.5] center & radii for ellipse */
+  cx?: number;
+  cy?: number;
+  rx?: number;
+  ry?: number;
+  closed?: boolean;
+  /** 'inherit' | 'none' | '#HEX' */
+  fill?: string;
+  /** 'inherit' | 'none' | '#HEX' */
+  stroke?: string;
+  strokeWidth?: number;
+  strokeDash?: 'solid' | 'dashed' | 'dotted';
+}
+
 export interface CustomShapeRecord {
   id: string;
   name: string;
@@ -49,6 +69,8 @@ export interface CustomShapeRecord {
   strokeWidth?: number;
   vertices?: CustomShapeVertex[];
   closed?: boolean;
+  /** Phase 20: Multi-element composition (shapes + lines + ellipses) */
+  elements?: CustomShapeElement[];
   pathD: string;
   pathBoxW?: number;
   pathBoxH?: number;
@@ -60,6 +82,8 @@ export interface DiagramTheme {
   id: string;
   name: string;
   pageBackground: string;
+  /** Optional custom surround/pasteboard color outside page bounds */
+  canvasSurroundColor?: string;
   sketchMode?: boolean;
   defaultFontFamily: string;
   palette: string[];
@@ -166,6 +190,7 @@ export interface GroupNode {
   kind: 'group';
   parentId?: string | null;
   childIds: string[];
+  rotation?: number;
   locked?: boolean;
   hidden?: boolean;
   altText?: string;
@@ -228,6 +253,7 @@ export interface Page {
     snap: boolean;
     size: number;
     type: 'dot' | 'line';
+    color?: string;
   };
   guides?: PageGuide[];
   layers: Layer[];
@@ -328,7 +354,7 @@ export function createBlankDocument(title = 'Untitled Diagram'): FlowForgeDocume
     meta: {
       createdAt: now,
       updatedAt: now,
-      appVersion: '1.3.0',
+      appVersion: '1.4.0',
     },
   };
 }

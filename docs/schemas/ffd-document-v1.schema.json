@@ -86,6 +86,7 @@
         "id": { "type": "string" },
         "name": { "type": "string" },
         "pageBackground": { "type": "string" },
+        "canvasSurroundColor": { "type": "string" },
         "sketchMode": { "type": "boolean", "default": false },
         "defaultFontFamily": { "type": "string" },
         "palette": {
@@ -128,6 +129,39 @@
             }
           }
         },
+        "elements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind"],
+            "properties": {
+              "id": { "type": "string" },
+              "kind": { "type": "string", "enum": ["polygon", "ellipse", "line"] },
+              "label": { "type": "string" },
+              "vertices": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["x", "y"],
+                  "properties": {
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "smooth": { "type": "boolean" }
+                  }
+                }
+              },
+              "cx": { "type": "number" },
+              "cy": { "type": "number" },
+              "rx": { "type": "number" },
+              "ry": { "type": "number" },
+              "closed": { "type": "boolean" },
+              "fill": { "type": "string" },
+              "stroke": { "type": "string" },
+              "strokeWidth": { "type": "number", "minimum": 0 },
+              "strokeDash": { "type": "string", "enum": ["solid", "dashed", "dotted"] }
+            }
+          }
+        },
         "pathD": { "type": "string" },
         "pathBoxW": { "type": "number", "exclusiveMinimum": 0 },
         "pathBoxH": { "type": "number", "exclusiveMinimum": 0 },
@@ -160,7 +194,8 @@
             "visible": { "type": "boolean" },
             "snap": { "type": "boolean" },
             "size": { "type": "number", "exclusiveMinimum": 0 },
-            "type": { "type": "string", "enum": ["dot", "line"] }
+            "type": { "type": "string", "enum": ["dot", "line"] },
+            "color": { "type": "string" }
           }
         },
         "guides": {
@@ -343,6 +378,7 @@
         "kind": { "const": "group" },
         "parentId": { "type": ["string", "null"] },
         "childIds": { "type": "array", "items": { "type": "string" } },
+        "rotation": { "type": "number" },
         "locked": { "type": "boolean" },
         "hidden": { "type": "boolean" },
         "altText": { "type": "string" }

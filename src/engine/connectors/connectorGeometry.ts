@@ -238,11 +238,65 @@ export function isConnectorDangling(
   connector: ConnectorNode,
   shapeMap: Map<string, ShapeNode>
 ): boolean {
+  if ((connector.data as Record<string, unknown> | undefined)?.isStandaloneLine) {
+    return false;
+  }
   const fromDangling =
     connector.from.kind === 'free' || !shapeMap.has(connector.from.shapeId);
   const toDangling =
     connector.to.kind === 'free' || !shapeMap.has(connector.to.shapeId);
   return fromDangling || toDangling;
+}
+
+/**
+ * Snaps a line endpoint to the nearest angle increment (default 15°) relative to start.
+ */
+export function snapLineEndPoint(start: Point, end: Point, stepDeg = 15): Point {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return { ...end };
+  const stepRad = (stepDeg * Math.PI) / 180;
+  const snappedAngle = Math.round(Math.atan2(dy, dx) / stepRad) * stepRad;
+  return {
+    x: Math.round(start.x + Math.cos(snappedAngle) * len),
+    y: Math.round(start.y + Math.sin(snappedAngle) * len),
+  };
+}
+
+/**
+ * Creates a standalone free-standing Line node (straight, arrow, or dashed)
+ * that can be moved, resized by endpoints, styled, and is never flagged as dangling.
+ */
+export function createStandaloneLineNode(
+  id: string,
+  fromPoint: Point,
+  toPoint: Point,
+  preset: 'solid' | 'arrow' | 'dashed' = 'solid'
+): ConnectorNode {
+  return {
+    id,
+    kind: 'connector',
+    parentId: null,
+    from: { kind: 'free', point: { x: Math.round(fromPoint.x), y: Math.round(fromPoint.y) } },
+    to: { kind: 'free', point: { x: Math.round(toPoint.x), y: Math.round(toPoint.y) } },
+    routing: 'straight',
+    waypoints: [],
+    jumpStyle: 'none',
+    style: {
+      stroke: '#334155',
+      strokeWidth: 2,
+      strokeDash: preset === 'dashed' ? 'dashed' : 'solid',
+      opacity: 1,
+    },
+    arrowStart: 'none',
+    arrowEnd: preset === 'arrow' ? 'arrow' : 'none',
+    labels: [],
+    data: {
+      isStandaloneLine: true,
+      linePreset: preset,
+    },
+  };
 }
 
 export function distanceToSegment(p: Point, a: Point, b: Point): number {

@@ -15,9 +15,11 @@ import type {
 } from '@/core/model/types';
 import {
   createMoveNodesCommand,
+  createRotateNodesCommand,
   createScaleNodesCommand,
   createUpdateShapeGeometryCommand,
   type GroupConnectorSnapshot,
+  type GroupRotateShapeSnapshot,
   type GroupShapeSnapshot,
 } from '@/core/commands/nodeCommands';
 import {
@@ -62,14 +64,17 @@ import {
   Type,
 } from 'lucide-react';
 import { MinimapOverlay } from '@/components/MinimapOverlay';
-import { useEditorStore } from '@/core/store/useEditorStore';
+import { useEditorStore, type StandaloneLinePreset } from '@/core/store/useEditorStore';
 import {
   clamp,
+  computeOrientedBounds,
   computeResizedRect,
   getRectResizeHandles,
+  getRectRotateHandle,
   getShapeAABB,
   getShapeCenter,
   getShapeTransformHandles,
+  hitTestOuterCornerRotateZone,
   hitTestShape,
   hitTestTransformHandles,
   mergeRects,
@@ -79,6 +84,7 @@ import {
   screenToWorld,
   snapValue,
   zoomViewportAtPoint,
+  type OuterCornerId,
   type ResizeHandleId,
   type TransformHandleId,
 } from '@/engine/geometry/geometry';
@@ -89,11 +95,13 @@ import {
   hitTestShapePort,
 } from '@/engine/connectors/portGeometry';
 import {
+  createStandaloneLineNode,
   getClosestRatioOnPolyline,
   getConnectorSegmentMidpoints,
   getPointAtRatio,
   hitTestPolyline,
   resolveConnectorGeometry,
+  snapLineEndPoint,
 } from '@/engine/connectors/connectorGeometry';
 import { computeSmartGuides } from '@/engine/guides/smartGuides';
 import {
@@ -157,6 +165,19 @@ type DragSession =
       coalesceKey: string;
       shapeId: string;
       center: Point;
+      startAngleRad: number;
+      initialRotation: number;
+    }
+  | {
+      kind: 'rotate-group';
+      coalesceKey: string;
+      center: Point;
+      initialBounds: Rect;
+      initialGroupRotation: number;
+      startAngleRad: number;
+      shapeSnapshots: GroupRotateShapeSnapshot[];
+      connectorSnapshots: GroupConnectorSnapshot[];
+      groupSnapshots: Array<{ id: string; rotation: number }>;
     }
   | {
       kind: 'radius';
@@ -215,6 +236,28 @@ type DragSession =
       initialRect: Rect;
       startWorld: Point;
       coalesceKey: string;
+    }
+  | {
+      kind: 'draw-line';
+      startWorld: Point;
+      currentWorld: Point;
+    }
+  | {
+      kind: 'move-connector';
+      connectorId: string;
+      startWorld: Point;
+      initialFrom: Point;
+      initialTo: Point;
+      initialWaypoints: Point[];
+      coalesceKey: string;
+    }
+  | {
+      kind: 'pending-quick-arrow';
+      shape: ShapeNode;
+      direction: 'N' | 'E' | 'S' | 'W';
+      startScreen: Point;
+      portEndpoint: ConnectorEndpoint;
+      portPos: Point;
     };
 
 const RULER_SIZE = 22;
@@ -223,7 +266,38 @@ function genId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${workspaceIdSeq++}`;
 }
 
-function cursorForHandle(handle: TransformHandleId | null): string {
+const rotateCursorCache = new Map<number, string>();
+
+/**
+ * Generates a crisp Figma/Visio-style curved double-arrow SVG rotate cursor
+ * oriented cleanly for each outer corner (or top handle) + current shape rotation.
+ */
+function getRotateCursor(
+  corner: OuterCornerId | 'top' = 'top',
+  shapeRotationDeg = 0
+): string {
+  const baseDeg =
+    corner === 'nw'
+      ? -45
+      : corner === 'ne'
+        ? 45
+        : corner === 'se'
+          ? 135
+          : corner === 'sw'
+            ? -135
+            : 0;
+  const totalDeg = Math.round((baseDeg + shapeRotationDeg) / 15) * 15;
+  const key = ((totalDeg % 360) + 360) % 360;
+  const cached = rotateCursorCache.get(key);
+  if (cached) return cached;
+
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><g transform='rotate(${key} 12 12)'><path d='M 6.2 14.2 A 6.5 6.5 0 0 1 17.8 14.2' fill='none' stroke='#FFFFFF' stroke-width='4' stroke-linecap='round'/><path d='M 6.2 14.2 A 6.5 6.5 0 0 1 17.8 14.2' fill='none' stroke='#1E293B' stroke-width='1.8' stroke-linecap='round'/><path d='M 4.2 11.4 L 6.3 15.6 L 9.5 12.6 Z' fill='#1E293B' stroke='#FFFFFF' stroke-width='1' stroke-linejoin='round'/><path d='M 19.8 11.4 L 17.7 15.6 L 14.5 12.6 Z' fill='#1E293B' stroke='#FFFFFF' stroke-width='1' stroke-linejoin='round'/></g></svg>`;
+  const cursor = `url("data:image/svg+xml,${encodeURIComponent(svg)}") 12 12, grab`;
+  rotateCursorCache.set(key, cursor);
+  return cursor;
+}
+
+function cursorForHandle(handle: TransformHandleId | null, shapeRotationDeg = 0): string {
   if (!handle) return 'default';
   switch (handle) {
     case 'nw':
@@ -239,7 +313,7 @@ function cursorForHandle(handle: TransformHandleId | null): string {
     case 'w':
       return 'ew-resize';
     case 'rotate':
-      return 'grab';
+      return getRotateCursor('top', shapeRotationDeg);
     case 'radius':
       return 'ew-resize';
   }
@@ -264,6 +338,9 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const activeTool = useEditorStore((s) => s.activeTool);
   const placingShapeType = useEditorStore((s) => s.placingShapeType);
   const placingContainerType = useEditorStore((s) => s.placingContainerType);
+  const placingLinePreset = useEditorStore((s) => s.placingLinePreset);
+  const libraryDrag = useEditorStore((s) => s.libraryDrag);
+  const setLibraryDrag = useEditorStore((s) => s.setLibraryDrag);
   const smartGuidesEnabled = useEditorStore((s) => s.smartGuidesEnabled);
   const validateDangling = useEditorStore((s) => s.validateDangling);
   const viewport = useEditorStore((s) => s.viewport);
@@ -306,6 +383,11 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   const [size, setSize] = useState({ width: 800, height: 600 });
   const [spacePressed, setSpacePressed] = useState(false);
   const [cursorStyle, setCursorStyle] = useState('default');
+  const [rotateHud, setRotateHud] = useState<{ deg: number; x: number; y: number } | null>(null);
+  const [groupRotationPreview, setGroupRotationPreview] = useState<{
+    bounds: Rect;
+    rotationDeg: number;
+  } | null>(null);
   const [assetTick, setAssetTick] = useState(0);
   const cursorWorldRef = useRef<Point | null>(null);
   const dragRef = useRef<DragSession | null>(null);
@@ -429,6 +511,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         editingNodeId,
         routedWaypoints,
         validateDangling,
+        groupRotationPreview,
       },
       isDark
     );
@@ -446,6 +529,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     editingNodeId,
     routedWaypoints,
     validateDangling,
+    groupRotationPreview,
     isDark,
     size,
     syncCanvasDpr,
@@ -577,6 +661,99 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     },
     [setViewport]
   );
+
+  const dropLibraryItemAtWorld = useCallback(
+    (
+      kind: 'shape' | 'container' | 'line',
+      itemType: string,
+      world: Point
+    ) => {
+      const gridSize = scene.page?.grid.size ?? 20;
+      const snap = Boolean(scene.page?.grid.snap);
+      const wx = snapValue(world.x, gridSize, snap);
+      const wy = snapValue(world.y, gridSize, snap);
+
+      if (kind === 'container') {
+        const id = genId('cont');
+        const cont = createContainerNodeFromDefinition(
+          itemType as ContainerNode['containerType'],
+          id,
+          wx,
+          wy
+        );
+        dispatch(createAddContainerCommand(cont));
+        selectOnly(id);
+        return;
+      }
+
+      if (kind === 'line') {
+        const id = genId('line');
+        const halfLen = 80;
+        const lineNode = createStandaloneLineNode(
+          id,
+          { x: wx - halfLen, y: wy },
+          { x: wx + halfLen, y: wy },
+          (itemType as StandaloneLinePreset) || 'solid'
+        );
+        dispatch(createAddConnectorCommand(lineNode));
+        selectOnly(id);
+        return;
+      }
+
+      if (itemType === 'textbox') {
+        const hitConn = hitTestTopConnector(world, 18);
+        if (hitConn && !hitConn.locked) {
+          selectOnly(hitConn.id);
+          setEditingNodeId(hitConn.id);
+          return;
+        }
+      }
+
+      const id = genId('shape');
+      const node = createShapeNodeFromDefinition(itemType, id, wx, wy);
+      const enclosing = findEnclosingContainer(scene.containers, { x: wx, y: wy });
+      if (enclosing) node.parentId = enclosing.id;
+      dispatch(createAddNodesCommand([node], `Drop ${itemType}`));
+      selectOnly(id);
+    },
+    [scene.page, scene.containers, dispatch, selectOnly, hitTestTopConnector, setEditingNodeId]
+  );
+
+  // Cross-OS Pointer-Based Library Drop listener (Windows WebView2 / Linux / macOS)
+  useEffect(() => {
+    if (!libraryDrag) return;
+    const onPointerUp = (e: PointerEvent) => {
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        const rect = stageEl.getBoundingClientRect();
+        if (
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom
+        ) {
+          const world = screenToWorld(
+            { x: e.clientX - rect.left, y: e.clientY - rect.top },
+            viewport
+          );
+          dropLibraryItemAtWorld(libraryDrag.kind, libraryDrag.itemType, world);
+        }
+      }
+      setLibraryDrag(null);
+    };
+    const onCancel = () => setLibraryDrag(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLibraryDrag(null);
+    };
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [libraryDrag, viewport, dropLibraryItemAtWorld, setLibraryDrag]);
 
   // Drag-and-drop from Left Library Panel OR desktop image files onto Canvas
   const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
@@ -971,6 +1148,34 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return;
       }
 
+      // Click-to-place Standalone Line from Library (Phase 17)
+      if (activeTool === 'place' && placingLinePreset) {
+        dropLibraryItemAtWorld('line', placingLinePreset, world);
+        setActiveTool('select');
+        return;
+      }
+
+      // Standalone Line tool (L): click-and-drag to draw a free line (Shift snaps 15°)
+      if (activeTool === 'line') {
+        const gridSize = scene.page?.grid.size ?? 20;
+        const snap = Boolean(scene.page?.grid.snap) && !e.altKey;
+        const startPt = {
+          x: snapValue(world.x, gridSize, snap),
+          y: snapValue(world.y, gridSize, snap),
+        };
+        dragRef.current = {
+          kind: 'draw-line',
+          startWorld: startPt,
+          currentWorld: startPt,
+        };
+        setDraftConnector({
+          from: { kind: 'free', point: startPt },
+          startPoint: startPt,
+          currentPoint: startPt,
+        });
+        return;
+      }
+
       // Connector tool: start drag-connect from shape port or floating center
       if (activeTool === 'connector') {
         const target = resolveDropTarget(world);
@@ -1079,70 +1284,25 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
       }
 
-      // 2. Check Quick-Create arrows on hovered or single-selected shape
-      const quickCandidate =
-        (hoveredId ? scene.shapeMap.get(hoveredId) : undefined) ??
-        (selectedIds.length === 1 ? scene.shapeMap.get(selectedIds[0]) : undefined);
-      if (quickCandidate && !quickCandidate.locked) {
-        const qDir = hitTestQuickCreateHandle(world, quickCandidate, viewport.zoom, 10);
-        if (qDir) {
-          const newShapeId = genId('shape');
-          const newConnId = genId('conn');
-          dispatch(
-            createQuickCreateConnectedShapeCommand(
-              quickCandidate,
-              qDir,
-              newShapeId,
-              newConnId
-            )
-          );
-          selectOnly(newShapeId);
-          return;
-        }
-      }
-
-      // 3. Check hovered shape's Ports -> drag directly from port to connect!
-      if (hoveredId) {
-        const hovShape = scene.shapeMap.get(hoveredId);
-        if (hovShape && !hovShape.locked) {
-          const hitPort = hitTestShapePort(world, hovShape, viewport.zoom, 10);
-          if (hitPort && canConnectToPort(scene.connectors, hovShape, hitPort.id)) {
-            const portPos = getPortWorldPosition(hovShape, hitPort);
-            const fromEp: ConnectorEndpoint = {
-              kind: 'port',
-              shapeId: hovShape.id,
-              portId: hitPort.id,
-            };
-            dragRef.current = {
-              kind: 'connect',
-              from: fromEp,
-              startPoint: portPos,
-            };
-            setDraftConnector({
-              from: fromEp,
-              startPoint: portPos,
-              currentPoint: world,
-            });
-            return;
-          }
-        }
-      }
-
-      // 4. Check transform handles if 1 unlocked shape is selected
+      // 2. PRIORITIZE Transform / Resize Handles + Outer-Corner Rotate on selected shape(s) BEFORE Ports/Quick-Create
       if (selectedIds.length === 1) {
         const single = scene.shapeMap.get(selectedIds[0]);
         if (single && !single.locked) {
           const handles = getShapeTransformHandles(single, viewport.zoom, true);
-          const hitHandle = hitTestTransformHandles(world, handles, viewport.zoom, 8);
+          const hitHandle = hitTestTransformHandles(world, handles, viewport.zoom, 9);
           if (hitHandle) {
             const coalesceKey = `transform-${hitHandle}-${Date.now()}`;
             if (hitHandle === 'rotate') {
+              const center = getShapeCenter(single);
               dragRef.current = {
                 kind: 'rotate',
                 coalesceKey,
                 shapeId: single.id,
-                center: getShapeCenter(single),
+                center,
+                startAngleRad: Math.atan2(world.y - center.y, world.x - center.x),
+                initialRotation: single.rotation,
               };
+              setCursorStyle(getRotateCursor('top', single.rotation));
             } else if (hitHandle === 'radius') {
               dragRef.current = {
                 kind: 'radius',
@@ -1164,30 +1324,49 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             }
             return;
           }
+
+          // Figma-style outer corner rotate zone (outside the 4 corners, never steals inner resize!)
+          const outerCorner = hitTestOuterCornerRotateZone(
+            world,
+            { x: single.x, y: single.y, w: single.w, h: single.h },
+            viewport.zoom,
+            single.rotation
+          );
+          if (outerCorner) {
+            const center = getShapeCenter(single);
+            dragRef.current = {
+              kind: 'rotate',
+              coalesceKey: `transform-rotate-${Date.now()}`,
+              shapeId: single.id,
+              center,
+              startAngleRad: Math.atan2(world.y - center.y, world.x - center.x),
+              initialRotation: single.rotation,
+            };
+            setCursorStyle(getRotateCursor(outerCorner, single.rotation));
+            return;
+          }
         }
       }
 
-      // 4b. Check Group / Multi-Selection 8 resize handles (Phase 14)
+      // 2b. Check Group / Multi-Selection 8 resize handles + top & outer-corner rotate handles (OBB-aligned!)
       if (selectedIds.length > 1) {
         const unlockedShapes = selectedIds
           .map((id) => scene.shapeMap.get(id))
           .filter((s): s is ShapeNode => Boolean(s && !s.locked));
         if (unlockedShapes.length >= 2) {
-          const merged = mergeRects(unlockedShapes.map((s) => getShapeAABB(s)));
+          const selSet = new Set(selectedIds);
+          const matchingGroup = scene.groups.find(
+            (g) =>
+              g.childIds.length > 0 &&
+              g.childIds.every((cid) => selSet.has(cid)) &&
+              unlockedShapes.every((s) => g.childIds.includes(s.id))
+          );
+          const groupRot = matchingGroup?.rotation ?? 0;
+          const merged = computeOrientedBounds(unlockedShapes, groupRot);
           if (merged) {
-            const handles = getRectResizeHandles(merged);
-            const hitHandle = hitTestTransformHandles(world, handles, viewport.zoom, 8);
-            if (hitHandle && hitHandle !== 'rotate' && hitHandle !== 'radius') {
+            const collectGroupConnSnapshots = (): GroupConnectorSnapshot[] => {
               const shapeIdSet = new Set(unlockedShapes.map((s) => s.id));
-              const selSet = new Set(selectedIds);
-              const shapeSnapshots: GroupShapeSnapshot[] = unlockedShapes.map((s) => ({
-                id: s.id,
-                x: s.x,
-                y: s.y,
-                w: s.w,
-                h: s.h,
-              }));
-              const connectorSnapshots: GroupConnectorSnapshot[] = [];
+              const out: GroupConnectorSnapshot[] = [];
               for (const c of scene.connectors) {
                 if (c.locked) continue;
                 const explicit = selSet.has(c.id);
@@ -1198,7 +1377,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   toIn &&
                   (c.waypoints.length > 0 || c.from.kind === 'free' || c.to.kind === 'free')
                 ) {
-                  connectorSnapshots.push({
+                  out.push({
                     id: c.id,
                     fromFree: c.from.kind === 'free' ? { ...c.from.point } : undefined,
                     toFree: c.to.kind === 'free' ? { ...c.to.point } : undefined,
@@ -1206,17 +1385,125 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                   });
                 }
               }
+              return out;
+            };
+
+            const handles = getRectResizeHandles(merged, groupRot);
+            const hitHandle = hitTestTransformHandles(world, handles, viewport.zoom, 9);
+            if (hitHandle && hitHandle !== 'rotate' && hitHandle !== 'radius') {
+              const axisBounds = mergeRects(unlockedShapes.map((s) => getShapeAABB(s))) ?? merged;
+              const shapeSnapshots: GroupShapeSnapshot[] = unlockedShapes.map((s) => ({
+                id: s.id,
+                x: s.x,
+                y: s.y,
+                w: s.w,
+                h: s.h,
+              }));
               dragRef.current = {
                 kind: 'resize-group',
                 coalesceKey: `group-resize-${hitHandle}-${Date.now()}`,
                 handle: hitHandle,
-                initialBounds: merged,
+                initialBounds: axisBounds,
                 shapeSnapshots,
-                connectorSnapshots,
+                connectorSnapshots: collectGroupConnSnapshots(),
                 startWorld: world,
               };
               return;
             }
+
+            // Check top group rotate dot OR Figma-style 4 outer corners (oriented to groupRot!)
+            const topRotPt = getRectRotateHandle(merged, viewport.zoom, groupRot);
+            const hitTopRot =
+              Math.hypot(world.x - topRotPt.x, world.y - topRotPt.y) <=
+              10 / Math.max(viewport.zoom, 0.15);
+            const outerCorner = hitTopRot
+              ? null
+              : hitTestOuterCornerRotateZone(world, merged, viewport.zoom, groupRot);
+            if (hitTopRot || outerCorner) {
+              const center: Point = {
+                x: merged.x + merged.w / 2,
+                y: merged.y + merged.h / 2,
+              };
+              const groupSnapshots = scene.groups
+                .filter((g) => g.childIds.some((cid) => selSet.has(cid)))
+                .map((g) => ({ id: g.id, rotation: g.rotation ?? 0 }));
+              dragRef.current = {
+                kind: 'rotate-group',
+                coalesceKey: `group-rotate-${Date.now()}`,
+                center,
+                initialBounds: merged,
+                initialGroupRotation: groupRot,
+                startAngleRad: Math.atan2(world.y - center.y, world.x - center.x),
+                shapeSnapshots: unlockedShapes.map((s) => ({
+                  id: s.id,
+                  x: s.x,
+                  y: s.y,
+                  w: s.w,
+                  h: s.h,
+                  rotation: s.rotation,
+                })),
+                connectorSnapshots: collectGroupConnSnapshots(),
+                groupSnapshots,
+              };
+              setGroupRotationPreview({ bounds: merged, rotationDeg: groupRot });
+              setCursorStyle(getRotateCursor(outerCorner ?? 'top', groupRot));
+              return;
+            }
+          }
+        }
+      }
+
+      // 3. Check outer Quick-Create / Quick-Link arrows (click = quick-create, drag >= 5px = connect!)
+      const quickCandidate =
+        (hoveredId ? scene.shapeMap.get(hoveredId) : undefined) ??
+        (selectedIds.length === 1 ? scene.shapeMap.get(selectedIds[0]) : undefined);
+      if (quickCandidate && !quickCandidate.locked) {
+        const qDir = hitTestQuickCreateHandle(world, quickCandidate, viewport.zoom, 10);
+        if (qDir) {
+          const matchingPort =
+            quickCandidate.ports.find((p) => p.direction === qDir) ??
+            quickCandidate.ports[0];
+          const portEndpoint: ConnectorEndpoint = matchingPort
+            ? { kind: 'port', shapeId: quickCandidate.id, portId: matchingPort.id }
+            : { kind: 'floating', shapeId: quickCandidate.id };
+          const portPos = matchingPort
+            ? getPortWorldPosition(quickCandidate, matchingPort)
+            : getShapeCenter(quickCandidate);
+          dragRef.current = {
+            kind: 'pending-quick-arrow',
+            shape: quickCandidate,
+            direction: qDir,
+            startScreen: screen,
+            portEndpoint,
+            portPos,
+          };
+          return;
+        }
+      }
+
+      // 4. Check UNSELECTED hovered shape's Ports -> Hover-Link mode (never steals resize on selected shapes!)
+      if (hoveredId && !selectedIds.includes(hoveredId)) {
+        const hovShape = scene.shapeMap.get(hoveredId);
+        if (hovShape && !hovShape.locked) {
+          const hitPort = hitTestShapePort(world, hovShape, viewport.zoom, 10);
+          if (hitPort && canConnectToPort(scene.connectors, hovShape, hitPort.id)) {
+            const portPos = getPortWorldPosition(hovShape, hitPort);
+            const fromEp: ConnectorEndpoint = {
+              kind: 'port',
+              shapeId: hovShape.id,
+              portId: hitPort.id,
+            };
+            dragRef.current = {
+              kind: 'connect',
+              from: fromEp,
+              startPoint: portPos,
+            };
+            setDraftConnector({
+              from: fromEp,
+              startPoint: portPos,
+              currentPoint: world,
+            });
+            return;
           }
         }
       }
@@ -1295,6 +1582,23 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             }
           } else {
             selectOnly(hitConn.id);
+            // Allow dragging the entire body of a standalone/free line cleanly!
+            if (
+              !hitConn.locked &&
+              hitConn.from.kind === 'free' &&
+              hitConn.to.kind === 'free'
+            ) {
+              dragRef.current = {
+                kind: 'move-connector',
+                connectorId: hitConn.id,
+                startWorld: world,
+                initialFrom: { ...hitConn.from.point },
+                initialTo: { ...hitConn.to.point },
+                initialWaypoints: hitConn.waypoints.map((wp) => ({ ...wp })),
+                coalesceKey: `move-line-${Date.now()}`,
+              };
+              setCursorStyle('move');
+            }
           }
         }
         return;
@@ -1370,6 +1674,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       activeTool,
       placingShapeType,
       placingContainerType,
+      placingLinePreset,
+      dropLibraryItemAtWorld,
       scene,
       dispatch,
       selectOnly,
@@ -1406,21 +1712,31 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           setCursorStyle('grab');
           return;
         }
-        if (activeTool === 'connector' || activeTool === 'place') {
+        if (activeTool === 'connector' || activeTool === 'place' || activeTool === 'line') {
           setCursorStyle('crosshair');
-          const hit = hitTestTopShape(world, 6);
+          const hit = activeTool === 'connector' ? hitTestTopShape(world, 6) : null;
           setHoveredId(hit?.id ?? null);
           return;
         }
 
-        // Hover transform handles (single shape OR group/multi-selection)
+        // Hover transform handles + outer-corner curved rotate cursor (single shape OR group/multi-selection)
         if (selectedIds.length === 1) {
           const single = scene.shapeMap.get(selectedIds[0]);
           if (single && !single.locked) {
             const handles = getShapeTransformHandles(single, viewport.zoom, true);
-            const hitHandle = hitTestTransformHandles(world, handles, viewport.zoom, 8);
+            const hitHandle = hitTestTransformHandles(world, handles, viewport.zoom, 9);
             if (hitHandle) {
-              setCursorStyle(cursorForHandle(hitHandle));
+              setCursorStyle(cursorForHandle(hitHandle, single.rotation));
+              return;
+            }
+            const outerCorner = hitTestOuterCornerRotateZone(
+              world,
+              { x: single.x, y: single.y, w: single.w, h: single.h },
+              viewport.zoom,
+              single.rotation
+            );
+            if (outerCorner) {
+              setCursorStyle(getRotateCursor(outerCorner, single.rotation));
               return;
             }
           }
@@ -1429,16 +1745,42 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             .map((id) => scene.shapeMap.get(id))
             .filter((s): s is ShapeNode => Boolean(s && !s.locked));
           if (unlockedShapes.length >= 2) {
-            const merged = mergeRects(unlockedShapes.map((s) => getShapeAABB(s)));
+            const selSet = new Set(selectedIds);
+            const matchingGroup = scene.groups.find(
+              (g) =>
+                g.childIds.length > 0 &&
+                g.childIds.every((cid) => selSet.has(cid)) &&
+                unlockedShapes.every((s) => g.childIds.includes(s.id))
+            );
+            const groupRot = matchingGroup?.rotation ?? 0;
+            const merged = computeOrientedBounds(unlockedShapes, groupRot);
             if (merged) {
               const hitHandle = hitTestTransformHandles(
                 world,
-                getRectResizeHandles(merged),
+                getRectResizeHandles(merged, groupRot),
                 viewport.zoom,
-                8
+                9
               );
               if (hitHandle) {
-                setCursorStyle(cursorForHandle(hitHandle));
+                setCursorStyle(cursorForHandle(hitHandle, groupRot));
+                return;
+              }
+              const topRotPt = getRectRotateHandle(merged, viewport.zoom, groupRot);
+              if (
+                Math.hypot(world.x - topRotPt.x, world.y - topRotPt.y) <=
+                10 / Math.max(viewport.zoom, 0.15)
+              ) {
+                setCursorStyle(getRotateCursor('top', groupRot));
+                return;
+              }
+              const outerCorner = hitTestOuterCornerRotateZone(
+                world,
+                merged,
+                viewport.zoom,
+                groupRot
+              );
+              if (outerCorner) {
+                setCursorStyle(getRotateCursor(outerCorner, groupRot));
                 return;
               }
             }
@@ -1448,7 +1790,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const hitShape = hitTestTopShape(world, 8);
         if (hitShape) {
           setHoveredId(hitShape.id);
-          const hitPort = hitTestShapePort(world, hitShape, viewport.zoom, 10);
+          const isSelected = selectedIds.includes(hitShape.id);
+          const hitPort = !isSelected && hitTestShapePort(world, hitShape, viewport.zoom, 10);
           const hitQuick = hitTestQuickCreateHandle(world, hitShape, viewport.zoom, 10);
           setCursorStyle(hitPort || hitQuick ? 'crosshair' : 'move');
           return;
@@ -1478,6 +1821,64 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
           offsetX: prev.offsetX + dx,
           offsetY: prev.offsetY + dy,
         }));
+        return;
+      }
+
+      if (drag.kind === 'draw-line') {
+        const rawEnd = {
+          x: snapValue(world.x, gridSize, snapEnabled),
+          y: snapValue(world.y, gridSize, snapEnabled),
+        };
+        const endPt = e.shiftKey ? snapLineEndPoint(drag.startWorld, rawEnd, 15) : rawEnd;
+        drag.currentWorld = endPt;
+        setDraftConnector({
+          from: { kind: 'free', point: drag.startWorld },
+          startPoint: drag.startWorld,
+          currentPoint: endPt,
+        });
+        return;
+      }
+
+      if (drag.kind === 'pending-quick-arrow') {
+        if (Math.hypot(screen.x - drag.startScreen.x, screen.y - drag.startScreen.y) < 5) {
+          return;
+        }
+        // Promote dragging an outer quick-arrow into a live connector drag!
+        dragRef.current = {
+          kind: 'connect',
+          from: drag.portEndpoint,
+          startPoint: drag.portPos,
+        };
+        setDraftConnector({
+          from: drag.portEndpoint,
+          startPoint: drag.portPos,
+          currentPoint: world,
+        });
+        return;
+      }
+
+      if (drag.kind === 'move-connector') {
+        const rawDx = world.x - drag.startWorld.x;
+        const rawDy = world.y - drag.startWorld.y;
+        const dx = snapEnabled ? Math.round(rawDx / gridSize) * gridSize : Math.round(rawDx);
+        const dy = snapEnabled ? Math.round(rawDy / gridSize) * gridSize : Math.round(rawDy);
+        dispatch(
+          createUpdateConnectorCommand(
+            drag.connectorId,
+            {
+              from: {
+                kind: 'free',
+                point: { x: drag.initialFrom.x + dx, y: drag.initialFrom.y + dy },
+              },
+              to: {
+                kind: 'free',
+                point: { x: drag.initialTo.x + dx, y: drag.initialTo.y + dy },
+              },
+              waypoints: drag.initialWaypoints.map((wp) => ({ x: wp.x + dx, y: wp.y + dy })),
+            },
+            drag.coalesceKey
+          )
+        );
         return;
       }
 
@@ -1710,11 +2111,39 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       if (drag.kind === 'rotate') {
-        const angleRad = Math.atan2(world.y - drag.center.y, world.x - drag.center.x);
-        let deg = normalizeAngle(radToDeg(angleRad) + 90);
-        deg = e.shiftKey ? Math.round(deg / 15) * 15 : Math.round(deg);
+        const currAngleRad = Math.atan2(world.y - drag.center.y, world.x - drag.center.x);
+        const rawDeg = drag.initialRotation + radToDeg(currAngleRad - drag.startAngleRad);
+        const deg = normalizeAngle(
+          e.shiftKey ? Math.round(rawDeg / 15) * 15 : Math.round(rawDeg)
+        );
+        setRotateHud({ deg, x: screen.x + 14, y: screen.y - 22 });
         dispatch(
           createUpdateShapeGeometryCommand(drag.shapeId, { rotation: deg }, drag.coalesceKey)
+        );
+        return;
+      }
+
+      if (drag.kind === 'rotate-group') {
+        const currAngleRad = Math.atan2(world.y - drag.center.y, world.x - drag.center.x);
+        const rawDelta = radToDeg(currAngleRad - drag.startAngleRad);
+        const deltaDeg = e.shiftKey
+          ? Math.round(rawDelta / 15) * 15
+          : Math.round(rawDelta);
+        const nextFrameRot = normalizeAngle(drag.initialGroupRotation + deltaDeg);
+        setGroupRotationPreview({
+          bounds: drag.initialBounds,
+          rotationDeg: nextFrameRot,
+        });
+        setRotateHud({ deg: nextFrameRot, x: screen.x + 14, y: screen.y - 22 });
+        dispatch(
+          createRotateNodesCommand(
+            drag.shapeSnapshots,
+            drag.connectorSnapshots,
+            drag.center,
+            deltaDeg,
+            drag.coalesceKey,
+            drag.groupSnapshots
+          )
         );
         return;
       }
@@ -1802,6 +2231,31 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (needsReparent) {
           dispatch(createReparentNodesCommand(drag.nodeIds, targetParentId));
         }
+      } else if (drag?.kind === 'draw-line') {
+        const len = Math.hypot(
+          drag.currentWorld.x - drag.startWorld.x,
+          drag.currentWorld.y - drag.startWorld.y
+        );
+        const p1 = drag.startWorld;
+        const p2 =
+          len >= 8 ? drag.currentWorld : { x: drag.startWorld.x + 160, y: drag.startWorld.y };
+        const newId = genId('line');
+        dispatch(createAddConnectorCommand(createStandaloneLineNode(newId, p1, p2, 'solid')));
+        selectOnly(newId);
+        setDraftConnector(null);
+        setActiveTool('select');
+      } else if (drag?.kind === 'pending-quick-arrow') {
+        const newShapeId = genId('shape');
+        const newConnId = genId('conn');
+        dispatch(
+          createQuickCreateConnectedShapeCommand(
+            drag.shape,
+            drag.direction,
+            newShapeId,
+            newConnId
+          )
+        );
+        selectOnly(newShapeId);
       } else if (drag?.kind === 'connect') {
         const { world } = getPointerCoords(e);
         const target = resolveDropTarget(world);
@@ -1866,6 +2320,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       }
 
       dragRef.current = null;
+      setRotateHud(null);
+      setGroupRotationPreview(null);
       setCursorStyle(spacePressed || activeTool === 'pan' ? 'grab' : 'default');
     },
     [
@@ -1943,6 +2399,16 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
             style={{ cursor: formatPainterStyle ? 'copy' : cursorStyle }}
             className="absolute inset-0 h-full w-full"
           />
+
+          {/* Live Rotation Angle HUD Pill */}
+          {rotateHud && (
+            <div
+              style={{ left: rotateHud.x, top: rotateHud.y }}
+              className="pointer-events-none absolute z-30 rounded bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white shadow-sm"
+            >
+              {rotateHud.deg}°
+            </div>
+          )}
 
           {/* Synchronized Inline Text Editor Overlay (PRD 4.6) */}
           {editingNodeId &&

@@ -7,8 +7,8 @@
 **Nodo** adalah aplikasi desktop diagramming **offline-first** lintas platform (Windows, macOS, Linux) sebagai alternatif modern, cepat, dan ringan untuk Microsoft Visio. Dibangun di atas **Tauri 2 (Rust)**, **React 18 + TypeScript**, dan **Canvas 2D Multi-Layer Engine** yang mampu merender 2.000+ shape dan 3.000+ konektor dengan mulus.
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Version](https://img.shields.io/badge/version-1.3.0-indigo.svg)
-![Tests](https://img.shields.io/badge/tests-102%20passing-brightgreen.svg)
+![Version](https://img.shields.io/badge/version-1.4.0-indigo.svg)
+![Tests](https://img.shields.io/badge/tests-107%20passing-brightgreen.svg)
 
 ---
 
@@ -104,7 +104,7 @@ Workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) (`Rele
 ### Pengujian & Build Produksi
 ```bash
 npm run typecheck   # TypeScript strict check (tsc --noEmit)
-npm test            # Jalankan seluruh 31 suite / 102 test (Vitest)
+npm test            # Jalankan seluruh 32 suite / 107 test (Vitest)
 npm run build       # Typecheck + Vite production bundle
 ```
 
@@ -117,7 +117,7 @@ npm run build       # Typecheck + Vite production bundle
 ├── .github/workflows/       # CI (ci.yml) & Multi-OS Release pipeline (release.yml)
 ├── docs/
 │   ├── adr/                 # Architecture Decision Records (ADR 0001–0004)
-│   ├── reviews/             # Laporan Review Gate (Phase 0 – Phase 16)
+│   ├── reviews/             # Laporan Review Gate (Phase 0 – Phase 20)
 │   ├── schemas/             # JSON Schema resmi dokumen .ffd v1.0.0
 │   ├── user-guide-id.md     # Panduan Pengguna (Bahasa Indonesia)
 │   ├── user-guide-en.md     # User Guide (English)
@@ -130,7 +130,7 @@ npm run build       # Typecheck + Vite production bundle
 │   ├── i18n/                # Lokalisasi ID & EN
 │   └── styles/              # Design tokens & tema
 ├── src-tauri/               # Backend Rust Tauri 2 (.ffd atomic I/O, SQLite WAL, native icons)
-└── tests/                   # Pengujian otomatis terstruktur Phase 0 – Phase 13
+└── tests/                   # Pengujian otomatis terstruktur Phase 0 – Phase 17
 ```
 
 ---
@@ -141,7 +141,7 @@ npm run build       # Typecheck + Vite production bundle
 - **Dokumen Kebutuhan (PRD):** [PRD - FlowForge](PRD%20-%20FlowForge%20Aplikasi%20Desktop%20Diagram%20(Alternatif%20Visio).md)
 - **Arsitektur (ADR):** [Tauri 2](docs/adr/0001-desktop-shell-tauri2.md) · [Canvas 2D Shared IR](docs/adr/0002-canvas2d-shared-ir-export.md) · [Web Worker Router](docs/adr/0003-connector-routing-worker.md) · [Model & Format `.ffd`](docs/adr/0004-data-model-and-ffd-format.md)
 - **Skema `.ffd` v1:** [ffd-document-v1.schema.json](docs/schemas/ffd-document-v1.schema.json)
-- **Laporan Review Gate:** [Phase 6 Release Readiness](docs/reviews/phase-6-release-readiness.md) · [Phase 7 Post-MVP Review](docs/reviews/phase-7-review.md) · [Phase 8–12 UX & Desktop Packaging Review](docs/reviews/phase-8-12-review.md) · [Phase 13–16 Desktop Polish Review](docs/reviews/phase-13-16-review.md)
+- **Laporan Review Gate:** [Phase 6 Release Readiness](docs/reviews/phase-6-release-readiness.md) · [Phase 7 Post-MVP Review](docs/reviews/phase-7-review.md) · [Phase 8–12 UX & Desktop Packaging Review](docs/reviews/phase-8-12-review.md) · [Phase 13–16 Desktop Polish Review](docs/reviews/phase-13-16-review.md) · [Phase 17–20 Improvements Review](docs/reviews/phase-17-20-review.md)
 
 ---
 

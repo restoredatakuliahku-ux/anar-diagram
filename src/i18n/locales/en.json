@@ -1,12 +1,13 @@
 {
   "app": {
     "name": "Nodo",
-    "phaseBadge": "v1.3.0"
+    "phaseBadge": "v1.4.0"
   },
   "toolbar": {
     "select": "Select (V)",
     "pan": "Pan (H)",
     "connector": "Connector (C)",
+    "line": "Line (L)",
     "text": "Text Box (T)",
     "save": "Save .ffd (Ctrl+S)",
     "saveAs": "Save As (Ctrl+Shift+S)",

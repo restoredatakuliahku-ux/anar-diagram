@@ -13,8 +13,17 @@ import type {
   SpacingGuideIndicator,
 } from '@/engine/guides/smartGuides';
 
-export type EditorTool = 'select' | 'pan' | 'connector' | 'place' | 'text';
+export type EditorTool = 'select' | 'pan' | 'connector' | 'line' | 'place' | 'text';
 export type UiThemeMode = 'light' | 'dark' | 'system';
+export type StandaloneLinePreset = 'solid' | 'arrow' | 'dashed';
+
+export interface LibraryDragState {
+  kind: 'shape' | 'container' | 'line';
+  itemType: string;
+  label: string;
+  clientX: number;
+  clientY: number;
+}
 
 export interface ContextMenuState {
   screenX: number;
@@ -35,6 +44,8 @@ export interface EditorStoreState {
   activeTool: EditorTool;
   placingShapeType: string | null;
   placingContainerType: ContainerNode['containerType'] | null;
+  placingLinePreset: StandaloneLinePreset | null;
+  libraryDrag: LibraryDragState | null;
   favoriteShapes: string[];
   smartGuidesEnabled: boolean;
   validateDangling: boolean;
@@ -63,6 +74,8 @@ export interface EditorStoreState {
   setActiveTool: (tool: EditorTool) => void;
   startPlacingShape: (shapeType: string) => void;
   startPlacingContainer: (containerType: ContainerNode['containerType']) => void;
+  startPlacingLine: (preset: StandaloneLinePreset) => void;
+  setLibraryDrag: (drag: LibraryDragState | null) => void;
   toggleFavoriteShape: (shapeType: string) => void;
   setSmartGuidesEnabled: (enabled: boolean) => void;
   setValidateDangling: (enabled: boolean) => void;
@@ -94,6 +107,8 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
   activeTool: 'select',
   placingShapeType: null,
   placingContainerType: null,
+  placingLinePreset: null,
+  libraryDrag: null,
   favoriteShapes: ['process', 'decision', 'terminator', 'database', 'router'],
   smartGuidesEnabled: true,
   validateDangling: true,
@@ -132,6 +147,7 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
       activeTool,
       placingShapeType: activeTool === 'place' ? get().placingShapeType : null,
       placingContainerType: activeTool === 'place' ? get().placingContainerType : null,
+      placingLinePreset: activeTool === 'place' ? get().placingLinePreset : null,
       draftConnector: null,
     }),
   startPlacingShape: (shapeType) =>
@@ -139,13 +155,23 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
       activeTool: 'place',
       placingShapeType: shapeType,
       placingContainerType: null,
+      placingLinePreset: null,
     }),
   startPlacingContainer: (containerType) =>
     set({
       activeTool: 'place',
       placingShapeType: null,
       placingContainerType: containerType,
+      placingLinePreset: null,
     }),
+  startPlacingLine: (preset) =>
+    set({
+      activeTool: 'place',
+      placingShapeType: null,
+      placingContainerType: null,
+      placingLinePreset: preset,
+    }),
+  setLibraryDrag: (libraryDrag) => set({ libraryDrag }),
   toggleFavoriteShape: (shapeType) =>
     set((state) => ({
       favoriteShapes: state.favoriteShapes.includes(shapeType)

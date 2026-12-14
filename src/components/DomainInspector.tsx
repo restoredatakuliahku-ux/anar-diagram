@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Eye,
   EyeOff,
+  GripVertical,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -34,14 +35,24 @@ import {
   type ErdEntityData,
 } from '@/engine/domains/erd';
 
-function moveItem<T>(list: T[], index: number, delta: -1 | 1): T[] {
-  const target = index + delta;
-  if (target < 0 || target >= list.length) return list;
+export function reorderItems<T>(list: T[], fromIndex: number, toIndex: number): T[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= list.length ||
+    toIndex >= list.length
+  ) {
+    return list;
+  }
   const copy = [...list];
-  const tmp = copy[index];
-  copy[index] = copy[target];
-  copy[target] = tmp;
+  const [moved] = copy.splice(fromIndex, 1);
+  copy.splice(toIndex, 0, moved);
   return copy;
+}
+
+function moveItem<T>(list: T[], index: number, delta: -1 | 1): T[] {
+  return reorderItems(list, index, index + delta);
 }
 
 export const UmlClassInspector: React.FC<{
@@ -298,6 +309,9 @@ export const ErdEntityInspector: React.FC<{
   const dispatch = useDocumentStore((s) => s.dispatch);
   const [newColName, setNewColName] = useState('');
   const [newColType, setNewColType] = useState('VARCHAR(255)');
+  const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
+  const [dropTargetIdx, setDropTargetIdx] = useState<number | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const commit = (next: ErdEntityData) => {
     dispatch(createUpdateErdEntityCommand(shape.id, next));
@@ -319,6 +333,57 @@ export const ErdEntityInspector: React.FC<{
     setNewColName('');
   };
 
+  /**
+   * Cross-OS pointer-based drag-and-drop reorder for ERD columns (Phase 19).
+   * Works smoothly on Windows WebView2, Linux, macOS, and touch without blocking inputs.
+   */
+  const startColumnPointerDrag = (fromIdx: number, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || data.columns.length < 2) return;
+    e.preventDefault();
+    setDraggingIdx(fromIdx);
+    setDropTargetIdx(fromIdx);
+    let latestTarget = fromIdx;
+
+    const onMove = (ev: PointerEvent) => {
+      const container = listRef.current;
+      if (!container) return;
+      const rows = Array.from(
+        container.querySelectorAll<HTMLElement>('[data-erd-col-index]')
+      );
+      let nextIdx = latestTarget;
+      for (const row of rows) {
+        const rect = row.getBoundingClientRect();
+        const idx = Number(row.dataset.erdColIndex);
+        if (Number.isNaN(idx)) continue;
+        if (ev.clientY <= rect.top + rect.height / 2) {
+          nextIdx = idx;
+          break;
+        }
+        nextIdx = idx;
+      }
+      latestTarget = nextIdx;
+      setDropTargetIdx(nextIdx);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setDraggingIdx(null);
+      setDropTargetIdx(null);
+      if (latestTarget !== fromIdx) {
+        commit({
+          ...data,
+          columns: reorderItems(data.columns, fromIdx, latestTarget),
+        });
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
   return (
     <div className="space-y-3 text-xs">
       <datalist id="sql-type-suggestions">
@@ -337,57 +402,105 @@ export const ErdEntityInspector: React.FC<{
         />
       </label>
 
-      <div className="space-y-1.5 border-t border-border pt-2">
-        <span className="font-semibold text-muted">Kolom ({data.columns.length})</span>
-        {data.columns.map((col, idx) => (
-          <div key={col.id} className="space-y-1 rounded border border-border p-1.5">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => updateCol(idx, { isPk: !col.isPk })}
-                className={`rounded px-1 py-0.5 font-mono text-[10px] font-bold ${
-                  col.isPk ? 'bg-warning/20 text-warning' : 'bg-app text-muted'
-                }`}
-              >
-                PK
-              </button>
-              <button
-                type="button"
-                onClick={() => updateCol(idx, { isFk: !col.isFk })}
-                className={`rounded px-1 py-0.5 font-mono text-[10px] font-bold ${
-                  col.isFk ? 'bg-accent/20 text-accent' : 'bg-app text-muted'
-                }`}
-              >
-                FK
-              </button>
+      <div ref={listRef} className="space-y-1.5 border-t border-border pt-2">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-muted">Kolom ({data.columns.length})</span>
+          <span className="text-[10px] text-muted">Drag ikon ⋮⋮ untuk urutkan</span>
+        </div>
+        {data.columns.map((col, idx) => {
+          const isDragged = draggingIdx === idx;
+          const isDropAbove =
+            draggingIdx !== null && dropTargetIdx === idx && draggingIdx > idx;
+          const isDropBelow =
+            draggingIdx !== null && dropTargetIdx === idx && draggingIdx < idx;
+
+          return (
+            <div
+              key={col.id}
+              data-erd-col-index={idx}
+              className={`space-y-1 rounded border p-1.5 transition-all ${
+                isDragged
+                  ? 'border-primary bg-primary-soft/50 opacity-65 shadow-sm'
+                  : 'border-border'
+              } ${isDropAbove ? 'border-t-2 border-t-primary' : ''} ${
+                isDropBelow ? 'border-b-2 border-b-primary' : ''
+              }`}
+            >
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onPointerDown={(e) => startColumnPointerDrag(idx, e)}
+                  title="Tahan & geser untuk ubah urutan field"
+                  aria-label={`Reorder column ${col.name}`}
+                  className="flex h-5 w-4 shrink-0 cursor-grab items-center justify-center rounded text-muted hover:bg-primary-soft hover:text-primary active:cursor-grabbing"
+                >
+                  <GripVertical className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateCol(idx, { isPk: !col.isPk })}
+                  className={`rounded px-1 py-0.5 font-mono text-[10px] font-bold ${
+                    col.isPk ? 'bg-warning/20 text-warning' : 'bg-app text-muted'
+                  }`}
+                >
+                  PK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateCol(idx, { isFk: !col.isFk })}
+                  className={`rounded px-1 py-0.5 font-mono text-[10px] font-bold ${
+                    col.isFk ? 'bg-accent/20 text-accent' : 'bg-app text-muted'
+                  }`}
+                >
+                  FK
+                </button>
+                <input
+                  type="text"
+                  value={col.name}
+                  onChange={(e) => updateCol(idx, { name: e.target.value })}
+                  className="h-6 min-w-0 flex-1 rounded border border-border bg-app px-1.5 font-mono text-[11px]"
+                />
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => commit({ ...data, columns: moveItem(data.columns, idx, -1) })}
+                  title="Pindah ke atas"
+                  className="rounded p-0.5 text-muted hover:bg-primary-soft hover:text-ink disabled:opacity-30"
+                >
+                  <ArrowUp className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === data.columns.length - 1}
+                  onClick={() => commit({ ...data, columns: moveItem(data.columns, idx, 1) })}
+                  title="Pindah ke bawah"
+                  className="rounded p-0.5 text-muted hover:bg-primary-soft hover:text-ink disabled:opacity-30"
+                >
+                  <ArrowDown className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    commit({
+                      ...data,
+                      columns: data.columns.filter((_, i) => i !== idx),
+                    })
+                  }
+                  className="rounded p-0.5 text-danger hover:bg-primary-soft"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
               <input
                 type="text"
-                value={col.name}
-                onChange={(e) => updateCol(idx, { name: e.target.value })}
-                className="h-6 min-w-0 flex-1 rounded border border-border bg-app px-1.5 font-mono text-[11px]"
+                list="sql-type-suggestions"
+                value={col.dataType}
+                onChange={(e) => updateCol(idx, { dataType: e.target.value })}
+                className="h-6 w-full rounded border border-border bg-app px-1.5 font-mono text-[11px] text-muted"
               />
-              <button
-                type="button"
-                onClick={() =>
-                  commit({
-                    ...data,
-                    columns: data.columns.filter((_, i) => i !== idx),
-                  })
-                }
-                className="rounded p-0.5 text-danger hover:bg-primary-soft"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
             </div>
-            <input
-              type="text"
-              list="sql-type-suggestions"
-              value={col.dataType}
-              onChange={(e) => updateCol(idx, { dataType: e.target.value })}
-              className="h-6 w-full rounded border border-border bg-app px-1.5 font-mono text-[11px] text-muted"
-            />
-          </div>
-        ))}
+          );
+        })}
 
         <div className="flex items-center gap-1 pt-1">
           <input

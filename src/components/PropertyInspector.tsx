@@ -29,6 +29,7 @@ import { useEditorStore } from '@/core/store/useEditorStore';
 import {
   createPasteStyleCommand,
   createSameSizeNodesCommand,
+  createUpdateGridCommand,
   createUpdateShapeGeometryCommand,
 } from '@/core/commands/nodeCommands';
 import {
@@ -70,6 +71,73 @@ import {
   ErdEntityInspector,
   UmlClassInspector,
 } from '@/components/DomainInspector';
+
+const PAGE_BG_SWATCHES = ['#FFFFFF', '#FFFDF5', '#F8FAFC', '#0F172A', '#1E3A8A'];
+const SURROUND_BG_SWATCHES = ['#EEF0F4', '#E2E8F0', '#CBD5E1', '#1E293B', '#101216'];
+const STROKE_WIDTH_PRESETS = [1, 1.5, 2, 3, 4];
+
+function normalizeHexColor(raw: string, fallback = '#4F46E5'): string {
+  const trimmed = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toUpperCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const r = trimmed[1];
+    const g = trimmed[2];
+    const b = trimmed[3];
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return fallback;
+}
+
+const HexColorInput: React.FC<{
+  value: string;
+  disabled?: boolean;
+  onChange: (hex: string) => void;
+}> = ({ value, disabled, onChange }) => {
+  const safeHex = normalizeHexColor(value, '#4F46E5');
+  const [draft, setDraft] = useState(safeHex);
+
+  React.useEffect(() => {
+    setDraft(safeHex);
+  }, [safeHex]);
+
+  const commitDraft = () => {
+    const clean = draft.startsWith('#') ? draft : `#${draft}`;
+    if (/^#[0-9a-fA-F]{6}$/.test(clean) || /^#[0-9a-fA-F]{3}$/.test(clean)) {
+      const normalized = normalizeHexColor(clean, safeHex);
+      setDraft(normalized);
+      onChange(normalized);
+    } else {
+      setDraft(safeHex);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-1">
+      <input
+        type="color"
+        disabled={disabled}
+        value={safeHex}
+        onChange={(e) => onChange(e.target.value.toUpperCase())}
+        className="h-7 w-9 shrink-0 cursor-pointer rounded-control border border-border bg-app p-0.5 disabled:cursor-not-allowed disabled:opacity-45"
+      />
+      <input
+        type="text"
+        disabled={disabled}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commitDraft}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            commitDraft();
+            e.currentTarget.blur();
+          }
+        }}
+        maxLength={7}
+        className="h-7 min-w-0 flex-1 rounded-control border border-border bg-app px-1.5 font-mono text-[11px] uppercase disabled:opacity-45"
+      />
+    </div>
+  );
+};
 
 export interface PropertyInspectorProps {
   doc: FlowForgeDocument;
@@ -161,77 +229,289 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
     return <ContainerInspector container={selectedContainer} />;
   }
 
-  // Empty selection -> Page & Diagram Theme Settings (PRD 5.2 & 6.6)
+  // Empty selection -> Canvas, Surround, Grid, Page & Diagram Theme Settings (Phase 18)
   if (selectedShapes.length === 0) {
+    const currentPageBg = doc.theme.pageBackground || '#FFFFFF';
+    const currentSurround = doc.theme.canvasSurroundColor;
+    const currentGridColor = activePage?.grid.color;
+
     return (
       <div className="space-y-4 text-xs">
-        <div className="space-y-2">
-          <div className="font-semibold text-muted">{t('inspector.pageSettings')}</div>
-          {activePage && (
-            <>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="space-y-1">
-                  <span className="text-muted">Ukuran</span>
-                  <select
-                    value={activePage.size.preset}
-                    onChange={(e) => {
-                      const preset = e.target.value as 'A4' | 'A3' | 'Letter' | 'Custom';
-                      if (preset === 'Custom') {
-                        dispatch(createUpdatePageSizeCommand({ preset }));
-                      } else {
-                        const dims = getPageSizePresetDimensions(
-                          preset,
-                          activePage.size.orientation
-                        );
-                        dispatch(createUpdatePageSizeCommand({ preset, ...dims }));
-                      }
-                    }}
-                    className="h-7 w-full rounded-control border border-border bg-app px-1.5"
-                  >
-                    <option value="A4">A4</option>
-                    <option value="A3">A3</option>
-                    <option value="Letter">Letter</option>
-                    <option value="Custom">Custom</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-muted">Orientasi</span>
-                  <select
-                    value={activePage.size.orientation}
-                    onChange={(e) => {
-                      const orientation = e.target.value as 'portrait' | 'landscape';
-                      if (activePage.size.preset !== 'Custom') {
-                        const dims = getPageSizePresetDimensions(
-                          activePage.size.preset,
-                          orientation
-                        );
-                        dispatch(createUpdatePageSizeCommand({ orientation, ...dims }));
-                      } else {
-                        dispatch(createUpdatePageSizeCommand({ orientation }));
-                      }
-                    }}
-                    className="h-7 w-full rounded-control border border-border bg-app px-1.5"
-                  >
-                    <option value="landscape">Landscape</option>
-                    <option value="portrait">Portrait</option>
-                  </select>
-                </label>
-              </div>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={activePage.size.showBounds}
-                  onChange={(e) =>
+        {/* Warna Kanvas & Sekitar Kanvas */}
+        <div className="space-y-2.5">
+          <div className="font-semibold text-muted">Tampilan & Warna Kanvas</div>
+
+          <div className="space-y-1">
+            <span className="text-muted">Warna Latar Kanvas (Kertas)</span>
+            <HexColorInput
+              value={currentPageBg}
+              onChange={(hex) =>
+                dispatch(
+                  createUpdateDiagramThemeCommand(
+                    { ...doc.theme, pageBackground: hex },
+                    false
+                  )
+                )
+              }
+            />
+            <div className="flex items-center gap-1 pt-0.5">
+              {PAGE_BG_SWATCHES.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  title={hex}
+                  onClick={() =>
                     dispatch(
-                      createUpdatePageSizeCommand({ showBounds: e.target.checked })
+                      createUpdateDiagramThemeCommand(
+                        { ...doc.theme, pageBackground: hex },
+                        false
+                      )
                     )
                   }
+                  style={{ backgroundColor: hex }}
+                  className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
+                    currentPageBg.toUpperCase() === hex
+                      ? 'border-primary ring-1 ring-primary'
+                      : 'border-border'
+                  }`}
                 />
-                <span>Tampilkan batas halaman cetak</span>
-              </label>
-            </>
-          )}
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-muted">Warna Sekitar Kanvas</span>
+              {currentSurround && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    dispatch(
+                      createUpdateDiagramThemeCommand(
+                        { ...doc.theme, canvasSurroundColor: undefined },
+                        false
+                      )
+                    )
+                  }
+                  className="text-[10px] text-primary hover:underline"
+                >
+                  Reset Auto
+                </button>
+              )}
+            </div>
+            <HexColorInput
+              value={currentSurround ?? '#EEF0F4'}
+              onChange={(hex) =>
+                dispatch(
+                  createUpdateDiagramThemeCommand(
+                    { ...doc.theme, canvasSurroundColor: hex },
+                    false
+                  )
+                )
+              }
+            />
+            <div className="flex items-center gap-1 pt-0.5">
+              {SURROUND_BG_SWATCHES.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  title={hex}
+                  onClick={() =>
+                    dispatch(
+                      createUpdateDiagramThemeCommand(
+                        { ...doc.theme, canvasSurroundColor: hex },
+                        false
+                      )
+                    )
+                  }
+                  style={{ backgroundColor: hex }}
+                  className={`h-4 w-4 rounded-full border transition-transform hover:scale-110 ${
+                    currentSurround?.toUpperCase() === hex
+                      ? 'border-primary ring-1 ring-primary'
+                      : 'border-border'
+                  }`}
+                />
+              ))}
+            </div>
+          </div>
         </div>
+
+        {/* Pengaturan Halaman & Grid */}
+        {activePage && (
+          <div className="space-y-2 border-t border-border pt-3">
+            <div className="font-semibold text-muted">{t('inspector.pageSettings')}</div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-muted">Ukuran</span>
+                <select
+                  value={activePage.size.preset}
+                  onChange={(e) => {
+                    const preset = e.target.value as 'A4' | 'A3' | 'Letter' | 'Custom';
+                    if (preset === 'Custom') {
+                      dispatch(createUpdatePageSizeCommand({ preset }));
+                    } else {
+                      const dims = getPageSizePresetDimensions(
+                        preset,
+                        activePage.size.orientation
+                      );
+                      dispatch(createUpdatePageSizeCommand({ preset, ...dims }));
+                    }
+                  }}
+                  className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+                >
+                  <option value="A4">A4</option>
+                  <option value="A3">A3</option>
+                  <option value="Letter">Letter</option>
+                  <option value="Custom">Custom</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Orientasi</span>
+                <select
+                  value={activePage.size.orientation}
+                  onChange={(e) => {
+                    const orientation = e.target.value as 'portrait' | 'landscape';
+                    if (activePage.size.preset !== 'Custom') {
+                      const dims = getPageSizePresetDimensions(
+                        activePage.size.preset,
+                        orientation
+                      );
+                      dispatch(createUpdatePageSizeCommand({ orientation, ...dims }));
+                    } else {
+                      dispatch(createUpdatePageSizeCommand({ orientation }));
+                    }
+                  }}
+                  className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+                >
+                  <option value="landscape">Landscape</option>
+                  <option value="portrait">Portrait</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-muted">Lebar (px)</span>
+                <BufferedNumberInput
+                  min={200}
+                  max={8000}
+                  step={10}
+                  roundDisplay
+                  value={activePage.size.width}
+                  onChange={(width) =>
+                    dispatch(createUpdatePageSizeCommand({ preset: 'Custom', width }))
+                  }
+                  className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono text-xs"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Tinggi (px)</span>
+                <BufferedNumberInput
+                  min={200}
+                  max={8000}
+                  step={10}
+                  roundDisplay
+                  value={activePage.size.height}
+                  onChange={(height) =>
+                    dispatch(createUpdatePageSizeCommand({ preset: 'Custom', height }))
+                  }
+                  className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono text-xs"
+                />
+              </label>
+            </div>
+
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={activePage.size.showBounds}
+                onChange={(e) =>
+                  dispatch(
+                    createUpdatePageSizeCommand({ showBounds: e.target.checked })
+                  )
+                }
+              />
+              <span>Tampilkan batas halaman cetak</span>
+            </label>
+
+            {/* Grid Settings */}
+            <div className="space-y-2 border-t border-border/70 pt-2">
+              <div className="font-semibold text-muted">Pengaturan Grid</div>
+              <div className="flex items-center gap-4">
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={activePage.grid.visible}
+                    onChange={(e) =>
+                      dispatch(createUpdateGridCommand({ visible: e.target.checked }))
+                    }
+                  />
+                  <span>Tampil</span>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={activePage.grid.snap}
+                    onChange={(e) =>
+                      dispatch(createUpdateGridCommand({ snap: e.target.checked }))
+                    }
+                  />
+                  <span>Snap</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-muted">Tipe Grid</span>
+                  <select
+                    value={activePage.grid.type}
+                    onChange={(e) =>
+                      dispatch(
+                        createUpdateGridCommand({
+                          type: e.target.value as 'dot' | 'line',
+                        })
+                      )
+                    }
+                    className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+                  >
+                    <option value="dot">Titik (Dot)</option>
+                    <option value="line">Garis (Line)</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="text-muted">Ukuran (px)</span>
+                  <BufferedNumberInput
+                    min={4}
+                    max={100}
+                    step={2}
+                    roundDisplay
+                    value={activePage.grid.size}
+                    onChange={(size) => dispatch(createUpdateGridCommand({ size }))}
+                    className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono text-xs"
+                  />
+                </label>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted">Warna Grid</span>
+                  {currentGridColor && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch(createUpdateGridCommand({ color: undefined }))
+                      }
+                      className="text-[10px] text-primary hover:underline"
+                    >
+                      Reset Auto
+                    </button>
+                  )}
+                </div>
+                <HexColorInput
+                  value={currentGridColor ?? '#94A3B8'}
+                  onChange={(hex) => dispatch(createUpdateGridCommand({ color: hex }))}
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="space-y-2 border-t border-border pt-3">
           <div className="font-semibold text-muted">{t('inspector.diagramTheme')}</div>
@@ -311,13 +591,116 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
     );
   }
 
-  // Multi-selection panel
+  // Multi-selection panel (Phase 18: full batch Fill & Border styling)
   if (selectedShapes.length > 1) {
+    const sample = selectedShapes[0];
+    const sampleHasFill =
+      sample.style.fillType !== 'none' && sample.style.fill !== 'transparent';
+    const sampleHasBorder =
+      (sample.style.strokeWidth ?? 1.5) > 0 && sample.style.stroke !== 'transparent';
+
     return (
       <div className="space-y-3 text-xs">
         <div className="rounded-control bg-primary-soft px-2.5 py-2 font-medium text-primary">
           {t('inspector.multiSelection', { count: selectedShapes.length })}
         </div>
+
+        <div className="space-y-2 rounded-control border border-border/80 bg-app/40 p-2">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-muted">Fill (Massal)</span>
+            <button
+              type="button"
+              onClick={() =>
+                dispatch(
+                  createUpdateNodesStyleCommand(selectedIds, {
+                    fillType: sampleHasFill ? 'none' : 'solid',
+                    fill: sampleHasFill ? 'transparent' : (sample.style.fill || '#EEF0FF'),
+                  })
+                )
+              }
+              className="text-[10px] font-medium text-primary hover:underline"
+            >
+              {sampleHasFill ? 'Tanpa Fill' : 'Aktifkan Fill'}
+            </button>
+          </div>
+          <HexColorInput
+            value={sample.style.fill ?? '#EEF0FF'}
+            disabled={!sampleHasFill}
+            onChange={(hex) =>
+              dispatch(
+                createUpdateNodesStyleCommand(selectedIds, {
+                  fill: hex,
+                  fillType: 'solid',
+                })
+              )
+            }
+          />
+        </div>
+
+        <div className="space-y-2 rounded-control border border-border/80 bg-app/40 p-2">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-muted">Border / Garis (Massal)</span>
+            <button
+              type="button"
+              onClick={() =>
+                dispatch(
+                  createUpdateNodesStyleCommand(selectedIds, {
+                    strokeWidth: sampleHasBorder ? 0 : 1.5,
+                    stroke: sampleHasBorder
+                      ? 'transparent'
+                      : (sample.style.stroke && sample.style.stroke !== 'transparent'
+                          ? sample.style.stroke
+                          : '#4F46E5'),
+                  })
+                )
+              }
+              className="text-[10px] font-medium text-primary hover:underline"
+            >
+              {sampleHasBorder ? 'Tanpa Border' : 'Aktifkan Border'}
+            </button>
+          </div>
+          <HexColorInput
+            value={sample.style.stroke ?? '#4F46E5'}
+            disabled={!sampleHasBorder}
+            onChange={(hex) =>
+              dispatch(
+                createUpdateNodesStyleCommand(selectedIds, {
+                  stroke: hex,
+                  strokeWidth:
+                    (sample.style.strokeWidth ?? 0) === 0 ? 1.5 : sample.style.strokeWidth,
+                })
+              )
+            }
+          />
+          <div className="grid grid-cols-2 gap-1.5">
+            <BufferedNumberInput
+              min={0}
+              max={12}
+              step={0.5}
+              value={sample.style.strokeWidth ?? 1.5}
+              onChange={(strokeWidth) =>
+                dispatch(createUpdateNodesStyleCommand(selectedIds, { strokeWidth }))
+              }
+              className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono"
+            />
+            <select
+              value={sample.style.strokeDash ?? 'solid'}
+              onChange={(e) =>
+                dispatch(
+                  createUpdateNodesStyleCommand(selectedIds, {
+                    strokeDash: e.target.value as 'solid' | 'dashed' | 'dotted',
+                  })
+                )
+              }
+              className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+            >
+              <option value="solid">Solid</option>
+              <option value="dashed">Dash</option>
+              <option value="dotted">Dot</option>
+            </select>
+          </div>
+        </div>
+
         <button
           type="button"
           onClick={() => dispatch(createSameSizeNodesCommand(selectedIds, 'both'))}
@@ -649,126 +1032,221 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
               );
             })()}
 
-          <div className="grid grid-cols-2 gap-2">
-            <label className="space-y-1">
-              <span className="text-muted">Tipe Fill</span>
-              <select
-                value={shape.style.fillType ?? 'solid'}
-                onChange={(e) =>
-                  dispatch(
-                    createUpdateNodesStyleCommand([shape.id], {
-                      fillType: e.target.value as ShapeNode['style']['fillType'],
-                    })
-                  )
-                }
-                className="h-7 w-full rounded-control border border-border bg-app px-1.5"
-              >
-                <option value="solid">Solid</option>
-                <option value="linear-gradient">Linear Gradient</option>
-                <option value="radial-gradient">Radial Gradient</option>
-                {isImageShape(shape) && <option value="image">Image</option>}
-                <option value="none">None</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-muted">Warna Fill</span>
-              <input
-                type="color"
-                value={
-                  shape.style.fill?.startsWith('#') && shape.style.fill.length === 7
-                    ? shape.style.fill
-                    : '#EEF0FF'
-                }
-                onChange={(e) =>
-                  dispatch(
-                    createUpdateNodesStyleCommand([shape.id], {
-                      fill: e.target.value,
-                      fillType:
-                        shape.style.fillType === 'none'
-                          ? 'solid'
-                          : (shape.style.fillType ?? 'solid'),
-                    })
-                  )
-                }
-                className="h-7 w-full cursor-pointer rounded-control border border-border bg-app p-0.5"
-              />
-            </label>
-          </div>
+          {/* Fill Section (Phase 18) */}
+          {(() => {
+            const hasFill =
+              shape.style.fillType !== 'none' && shape.style.fill !== 'transparent';
+            const hasBorder =
+              (shape.style.strokeWidth ?? 1.5) > 0 &&
+              shape.style.stroke !== 'transparent';
+            return (
+              <>
+                <div className="space-y-2 rounded-control border border-border/80 bg-app/35 p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted">Fill</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch(
+                          createUpdateNodesStyleCommand([shape.id], {
+                            fillType: hasFill ? 'none' : 'solid',
+                            fill: hasFill
+                              ? 'transparent'
+                              : (shape.style.fill && shape.style.fill !== 'transparent'
+                                  ? shape.style.fill
+                                  : '#EEF0FF'),
+                          })
+                        )
+                      }
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        hasFill
+                          ? 'bg-primary-soft text-primary'
+                          : 'bg-panel text-muted hover:text-ink'
+                      }`}
+                    >
+                      {hasFill ? 'Aktif' : 'Tanpa Fill'}
+                    </button>
+                  </div>
 
-          {/* Document Palette Swatches */}
-          <div className="flex flex-wrap gap-1.5">
-            {doc.theme.palette.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                onClick={() =>
-                  dispatch(
-                    createUpdateNodesStyleCommand([shape.id], {
-                      fill: `${hex}26`,
-                      stroke: hex,
-                      fillType: 'solid',
-                    })
-                  )
-                }
-                style={{ backgroundColor: hex }}
-                className="h-5 w-5 rounded-full border border-border hover:scale-110"
-                title={hex}
-              />
-            ))}
-          </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      aria-label="Tipe Fill"
+                      value={shape.style.fillType ?? 'solid'}
+                      onChange={(e) =>
+                        dispatch(
+                          createUpdateNodesStyleCommand([shape.id], {
+                            fillType: e.target.value as ShapeNode['style']['fillType'],
+                          })
+                        )
+                      }
+                      className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+                    >
+                      <option value="solid">Solid</option>
+                      <option value="linear-gradient">Linear Grad</option>
+                      <option value="radial-gradient">Radial Grad</option>
+                      {isImageShape(shape) && <option value="image">Image</option>}
+                      <option value="none">None</option>
+                    </select>
+                    <HexColorInput
+                      value={shape.style.fill ?? '#EEF0FF'}
+                      disabled={!hasFill}
+                      onChange={(hex) =>
+                        dispatch(
+                          createUpdateNodesStyleCommand([shape.id], {
+                            fill: hex,
+                            fillType:
+                              shape.style.fillType === 'none'
+                                ? 'solid'
+                                : (shape.style.fillType ?? 'solid'),
+                          })
+                        )
+                      }
+                    />
+                  </div>
 
-          <div className="grid grid-cols-3 gap-1.5">
-            <label className="space-y-1">
-              <span className="text-muted">Garis</span>
-              <input
-                type="color"
-                value={
-                  shape.style.stroke?.startsWith('#') ? shape.style.stroke : '#4F46E5'
-                }
-                onChange={(e) =>
-                  dispatch(
-                    createUpdateNodesStyleCommand([shape.id], {
-                      stroke: e.target.value,
-                    })
-                  )
-                }
-                className="h-7 w-full cursor-pointer rounded-control border border-border bg-app p-0.5"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-muted">Tebal</span>
-              <BufferedNumberInput
-                min={0}
-                max={12}
-                step={0.5}
-                value={shape.style.strokeWidth ?? 1.5}
-                onChange={(strokeWidth) =>
-                  dispatch(
-                    createUpdateNodesStyleCommand([shape.id], { strokeWidth })
-                  )
-                }
-                className="h-7 w-full rounded-control border border-border bg-app px-1.5 font-mono"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-muted">Pola</span>
-              <select
-                value={shape.style.strokeDash ?? 'solid'}
-                onChange={(e) =>
-                  dispatch(
-                    createUpdateNodesStyleCommand([shape.id], {
-                      strokeDash: e.target.value as 'solid' | 'dashed' | 'dotted',
-                    })
-                  )
-                }
-                className="h-7 w-full rounded-control border border-border bg-app px-1"
-              >
-                <option value="solid">Solid</option>
-                <option value="dashed">Dash</option>
-                <option value="dotted">Dot</option>
-              </select>
-            </label>
-          </div>
+                  {/* Quick Fill Palette Swatches */}
+                  <div className="flex flex-wrap items-center gap-1">
+                    {doc.theme.palette.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() =>
+                          dispatch(
+                            createUpdateNodesStyleCommand([shape.id], {
+                              fill: `${hex}26`,
+                              stroke: hex,
+                              strokeWidth:
+                                (shape.style.strokeWidth ?? 0) === 0
+                                  ? 1.5
+                                  : shape.style.strokeWidth,
+                              fillType: 'solid',
+                            })
+                          )
+                        }
+                        style={{ backgroundColor: hex }}
+                        className="h-4 w-4 rounded-full border border-border transition-transform hover:scale-110"
+                        title={`Terapkan aksen ${hex}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Border / Line Section (Phase 18) */}
+                <div className="space-y-2 rounded-control border border-border/80 bg-app/35 p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted">Border / Garis</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch(
+                          createUpdateNodesStyleCommand([shape.id], {
+                            strokeWidth: hasBorder ? 0 : 1.5,
+                            stroke: hasBorder
+                              ? 'transparent'
+                              : (shape.style.stroke && shape.style.stroke !== 'transparent'
+                                  ? shape.style.stroke
+                                  : '#4F46E5'),
+                          })
+                        )
+                      }
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        hasBorder
+                          ? 'bg-primary-soft text-primary'
+                          : 'bg-panel text-muted hover:text-ink'
+                      }`}
+                    >
+                      {hasBorder ? 'Aktif' : 'Tanpa Border'}
+                    </button>
+                  </div>
+
+                  <HexColorInput
+                    value={shape.style.stroke ?? '#4F46E5'}
+                    disabled={!hasBorder}
+                    onChange={(hex) =>
+                      dispatch(
+                        createUpdateNodesStyleCommand([shape.id], {
+                          stroke: hex,
+                          strokeWidth:
+                            (shape.style.strokeWidth ?? 0) === 0
+                              ? 1.5
+                              : shape.style.strokeWidth,
+                        })
+                      )
+                    }
+                  />
+
+                  <div className="grid grid-cols-[1fr_auto] items-center gap-1.5">
+                    <div className="flex items-center gap-1">
+                      {STROKE_WIDTH_PRESETS.map((w) => (
+                        <button
+                          key={w}
+                          type="button"
+                          onClick={() =>
+                            dispatch(
+                              createUpdateNodesStyleCommand([shape.id], {
+                                strokeWidth: w,
+                                stroke:
+                                  !shape.style.stroke || shape.style.stroke === 'transparent'
+                                    ? '#4F46E5'
+                                    : shape.style.stroke,
+                              })
+                            )
+                          }
+                          className={`h-6 flex-1 rounded border font-mono text-[10px] ${
+                            (shape.style.strokeWidth ?? 1.5) === w
+                              ? 'border-primary bg-primary-soft text-primary'
+                              : 'border-border bg-panel text-muted hover:text-ink'
+                          }`}
+                        >
+                          {w}
+                        </button>
+                      ))}
+                    </div>
+                    <BufferedNumberInput
+                      min={0}
+                      max={12}
+                      step={0.5}
+                      value={shape.style.strokeWidth ?? 1.5}
+                      onChange={(strokeWidth) =>
+                        dispatch(
+                          createUpdateNodesStyleCommand([shape.id], {
+                            strokeWidth,
+                            stroke:
+                              strokeWidth > 0 &&
+                              (!shape.style.stroke || shape.style.stroke === 'transparent')
+                                ? '#4F46E5'
+                                : shape.style.stroke,
+                          })
+                        )
+                      }
+                      className="h-6 w-12 rounded-control border border-border bg-app px-1.5 font-mono text-[11px]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['solid', 'dashed', 'dotted'] as const).map((dash) => (
+                      <button
+                        key={dash}
+                        type="button"
+                        onClick={() =>
+                          dispatch(
+                            createUpdateNodesStyleCommand([shape.id], { strokeDash: dash })
+                          )
+                        }
+                        className={`h-6 rounded-control border text-[11px] capitalize ${
+                          (shape.style.strokeDash ?? 'solid') === dash
+                            ? 'border-primary bg-primary-soft font-medium text-primary'
+                            : 'border-border bg-panel text-muted hover:text-ink'
+                        }`}
+                      >
+                        {dash === 'dashed' ? 'Dash' : dash === 'dotted' ? 'Dot' : 'Solid'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
 
           <label className="block space-y-1">
             <span className="flex justify-between text-muted">

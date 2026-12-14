@@ -1,4 +1,5 @@
 import type {
+  CustomShapeElement,
   CustomShapeRecord,
   CustomShapeVertex,
   Point,
@@ -14,6 +15,16 @@ export interface CustomShapeFallbackData {
   pathBoxW?: number;
   pathBoxH?: number;
   vertices?: CustomShapeVertex[];
+  closed?: boolean;
+  elements?: CustomShapeElement[];
+}
+
+export interface CustomShapeSubLayerIR {
+  d: string;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  strokeDash?: 'solid' | 'dashed' | 'dotted';
   closed?: boolean;
 }
 
@@ -389,13 +400,373 @@ export function inferPortDirection(nx: number, ny: number): PortDirection {
 }
 
 /**
- * Builds the outline SVG path for a `CustomShapeRecord` or `CustomShapeFallbackData` at any `(w, h)`.
+ * Builds an SVG path `d` string for a single normalized `CustomShapeElement` scaled to `(w, h)`.
  */
-export function buildCustomShapeOutline(
-  source: Pick<CustomShapeFallbackData, 'pathD' | 'pathBoxW' | 'pathBoxH' | 'vertices' | 'closed'>,
+export function buildElementSvgPath(
+  el: CustomShapeElement,
   w: number,
   h: number
 ): string {
+  if (el.kind === 'ellipse') {
+    const cx = (el.cx ?? 0) * w;
+    const cy = (el.cy ?? 0) * h;
+    const rx = Math.max(1, (el.rx ?? 0.25) * w);
+    const ry = Math.max(1, (el.ry ?? 0.25) * h);
+    return `M ${(cx - rx).toFixed(2)} ${cy.toFixed(2)} A ${rx.toFixed(2)} ${ry.toFixed(2)} 0 1 0 ${(cx + rx).toFixed(2)} ${cy.toFixed(2)} A ${rx.toFixed(2)} ${ry.toFixed(2)} 0 1 0 ${(cx - rx).toFixed(2)} ${cy.toFixed(2)} Z`;
+  }
+  const verts = el.vertices ?? [];
+  if (verts.length === 0) return '';
+  const isClosed = el.kind === 'line' ? false : el.closed !== false;
+  return buildSvgPathFromVertices(verts, w, h, isClosed);
+}
+
+/**
+ * Emits per-element styled SVG sub-layers for multi-element custom shapes (Phase 20).
+ */
+export function buildCustomShapeSubLayers(
+  source: Pick<CustomShapeFallbackData, 'elements'>,
+  w: number,
+  h: number
+): CustomShapeSubLayerIR[] | undefined {
+  if (!source.elements || source.elements.length === 0) return undefined;
+  const layers: CustomShapeSubLayerIR[] = [];
+  for (const el of source.elements) {
+    const d = buildElementSvgPath(el, w, h);
+    if (!d) continue;
+    const closed = el.kind === 'ellipse' ? true : el.kind === 'line' ? false : el.closed !== false;
+    layers.push({
+      d,
+      fill: el.kind === 'line' ? 'none' : (el.fill ?? (closed ? 'inherit' : 'none')),
+      stroke: el.stroke ?? 'inherit',
+      strokeWidth: el.strokeWidth,
+      strokeDash: el.strokeDash ?? 'solid',
+      closed,
+    });
+  }
+  return layers.length > 0 ? layers : undefined;
+}
+
+export type StudioDrawShapeKind =
+  | 'rect'
+  | 'ellipse'
+  | 'triangle'
+  | 'diamond'
+  | 'star'
+  | 'arrow-right'
+  | 'line';
+
+const DRAW_KIND_LABELS: Record<StudioDrawShapeKind, string> = {
+  rect: 'Persegi',
+  ellipse: 'Lingkaran',
+  triangle: 'Segitiga',
+  diamond: 'Diamond',
+  star: 'Bintang',
+  'arrow-right': 'Panah',
+  line: 'Garis',
+};
+
+/**
+ * Builds a `CustomShapeElement` fitted precisely to the user's drag-to-draw gesture
+ * (`startNorm` -> `endNorm` in normalized `[-0.48..0.48]` coordinates).
+ * Holding `shiftKey` constrains shapes to 1:1 visual proportions (or 15° angles for lines).
+ */
+export function createElementFromDragBounds(
+  kind: StudioDrawShapeKind,
+  startNorm: Point,
+  endNorm: Point,
+  id: string,
+  shiftKey = false,
+  boxAspect = 1.2
+): CustomShapeElement {
+  const clampNorm = (v: number) => Number(Math.max(-0.48, Math.min(0.48, v)).toFixed(3));
+
+  if (kind === 'line') {
+    let ex = endNorm.x;
+    let ey = endNorm.y;
+    const dist = Math.hypot(ex - startNorm.x, ey - startNorm.y);
+    if (dist < 0.03) {
+      ex = clampNorm(startNorm.x + 0.34);
+      ey = startNorm.y;
+    } else if (shiftKey) {
+      const vx = (ex - startNorm.x) * boxAspect;
+      const vy = ey - startNorm.y;
+      const vLen = Math.hypot(vx, vy);
+      const step = Math.PI / 12; // 15 deg
+      const snapped = Math.round(Math.atan2(vy, vx) / step) * step;
+      ex = clampNorm(startNorm.x + (Math.cos(snapped) * vLen) / boxAspect);
+      ey = clampNorm(startNorm.y + Math.sin(snapped) * vLen);
+    }
+    return {
+      id,
+      kind: 'line',
+      label: DRAW_KIND_LABELS.line,
+      vertices: [
+        { x: clampNorm(startNorm.x), y: clampNorm(startNorm.y) },
+        { x: clampNorm(ex), y: clampNorm(ey) },
+      ],
+      closed: false,
+      fill: 'none',
+      stroke: 'inherit',
+      strokeDash: 'solid',
+    };
+  }
+
+  let x1 = startNorm.x;
+  let y1 = startNorm.y;
+  let x2 = endNorm.x;
+  let y2 = endNorm.y;
+
+  const rawW = Math.abs(x2 - x1);
+  const rawH = Math.abs(y2 - y1);
+
+  if (rawW < 0.03 && rawH < 0.03) {
+    // Gentle click-to-drop fallback centered at cursor
+    const halfW = 0.2;
+    const halfH = 0.2;
+    x1 = clampNorm(startNorm.x - halfW);
+    x2 = clampNorm(startNorm.x + halfW);
+    y1 = clampNorm(startNorm.y - halfH);
+    y2 = clampNorm(startNorm.y + halfH);
+  } else if (shiftKey) {
+    const signX = x2 >= x1 ? 1 : -1;
+    const signY = y2 >= y1 ? 1 : -1;
+    const visualSide = Math.max(rawW * boxAspect, rawH);
+    x2 = clampNorm(x1 + (signX * visualSide) / boxAspect);
+    y2 = clampNorm(y1 + signY * visualSide);
+  }
+
+  const minX = Math.min(x1, x2);
+  const maxX = Math.max(x1, x2);
+  const minY = Math.min(y1, y2);
+  const maxY = Math.max(y1, y2);
+  const bw = Math.max(0.06, maxX - minX);
+  const bh = Math.max(0.06, maxY - minY);
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+
+  if (kind === 'ellipse') {
+    return {
+      id,
+      kind: 'ellipse',
+      label: DRAW_KIND_LABELS.ellipse,
+      cx: clampNorm(cx),
+      cy: clampNorm(cy),
+      rx: Number(Math.max(0.03, bw / 2).toFixed(3)),
+      ry: Number(Math.max(0.03, bh / 2).toFixed(3)),
+      closed: true,
+      fill: 'inherit',
+      stroke: 'inherit',
+      strokeDash: 'solid',
+    };
+  }
+
+  const preset =
+    VERTEX_STARTER_PRESETS.find((p) => p.id === kind) ?? VERTEX_STARTER_PRESETS[0];
+  let pMinX = Infinity;
+  let pMaxX = -Infinity;
+  let pMinY = Infinity;
+  let pMaxY = -Infinity;
+  for (const v of preset.vertices) {
+    if (v.x < pMinX) pMinX = v.x;
+    if (v.x > pMaxX) pMaxX = v.x;
+    if (v.y < pMinY) pMinY = v.y;
+    if (v.y > pMaxY) pMaxY = v.y;
+  }
+  const pW = Math.max(0.01, pMaxX - pMinX);
+  const pH = Math.max(0.01, pMaxY - pMinY);
+
+  return {
+    id,
+    kind: 'polygon',
+    label: DRAW_KIND_LABELS[kind] ?? preset.name,
+    vertices: preset.vertices.map((v) => ({
+      ...v,
+      x: clampNorm(minX + ((v.x - pMinX) / pW) * bw),
+      y: clampNorm(minY + ((v.y - pMinY) / pH) * bh),
+    })),
+    closed: preset.closed,
+    fill: 'inherit',
+    stroke: 'inherit',
+    strokeDash: 'solid',
+  };
+}
+
+/**
+ * Creates a normalized `CustomShapeElement` from a starter preset or line/ellipse primitive.
+ */
+export function createElementFromPreset(
+  presetId: string,
+  id: string,
+  scale = 1,
+  offsetX = 0,
+  offsetY = 0
+): CustomShapeElement {
+  const clampNorm = (v: number) => Number(Math.max(-0.48, Math.min(0.48, v)).toFixed(3));
+
+  if (presetId === 'ellipse') {
+    const r = Number((0.28 * scale).toFixed(3));
+    return {
+      id,
+      kind: 'ellipse',
+      label: 'Lingkaran',
+      cx: clampNorm(offsetX),
+      cy: clampNorm(offsetY),
+      rx: r,
+      ry: r,
+      closed: true,
+      fill: 'inherit',
+      stroke: 'inherit',
+      strokeDash: 'solid',
+    };
+  }
+
+  if (presetId === 'line' || presetId === 'line-h') {
+    return {
+      id,
+      kind: 'line',
+      label: 'Garis',
+      vertices: [
+        { x: clampNorm(-0.4 * scale + offsetX), y: clampNorm(offsetY) },
+        { x: clampNorm(0.4 * scale + offsetX), y: clampNorm(offsetY) },
+      ],
+      closed: false,
+      fill: 'none',
+      stroke: 'inherit',
+      strokeDash: 'solid',
+    };
+  }
+
+  const preset =
+    VERTEX_STARTER_PRESETS.find((p) => p.id === presetId) ?? VERTEX_STARTER_PRESETS[0];
+  return {
+    id,
+    kind: 'polygon',
+    label: preset.name,
+    vertices: preset.vertices.map((v) => ({
+      ...v,
+      x: clampNorm(v.x * scale + offsetX),
+      y: clampNorm(v.y * scale + offsetY),
+    })),
+    closed: preset.closed,
+    fill: 'inherit',
+    stroke: 'inherit',
+    strokeDash: 'solid',
+  };
+}
+
+export function translateCustomElement(
+  el: CustomShapeElement,
+  dx: number,
+  dy: number
+): CustomShapeElement {
+  const clampNorm = (v: number) => Number(Math.max(-0.48, Math.min(0.48, v)).toFixed(3));
+  if (el.kind === 'ellipse') {
+    return {
+      ...el,
+      cx: clampNorm((el.cx ?? 0) + dx),
+      cy: clampNorm((el.cy ?? 0) + dy),
+    };
+  }
+  return {
+    ...el,
+    vertices: (el.vertices ?? []).map((v) => ({
+      ...v,
+      x: clampNorm(v.x + dx),
+      y: clampNorm(v.y + dy),
+    })),
+  };
+}
+
+export function flipCustomElements(
+  elements: CustomShapeElement[],
+  axis: 'x' | 'y'
+): CustomShapeElement[] {
+  return elements.map((el) => {
+    if (el.kind === 'ellipse') {
+      return {
+        ...el,
+        cx: axis === 'x' ? Number((-(el.cx ?? 0)).toFixed(3)) : el.cx,
+        cy: axis === 'y' ? Number((-(el.cy ?? 0)).toFixed(3)) : el.cy,
+      };
+    }
+    return {
+      ...el,
+      vertices: flipVertices(el.vertices ?? [], axis),
+    };
+  });
+}
+
+export function normalizeCustomElementsToBounds(
+  elements: CustomShapeElement[]
+): CustomShapeElement[] {
+  if (elements.length === 0) return elements;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const el of elements) {
+    if (el.kind === 'ellipse') {
+      const cx = el.cx ?? 0;
+      const cy = el.cy ?? 0;
+      const rx = el.rx ?? 0.2;
+      const ry = el.ry ?? 0.2;
+      minX = Math.min(minX, cx - rx);
+      maxX = Math.max(maxX, cx + rx);
+      minY = Math.min(minY, cy - ry);
+      maxY = Math.max(maxY, cy + ry);
+    } else {
+      for (const v of el.vertices ?? []) {
+        minX = Math.min(minX, v.x);
+        maxX = Math.max(maxX, v.x);
+        minY = Math.min(minY, v.y);
+        maxY = Math.max(maxY, v.y);
+      }
+    }
+  }
+  if (!Number.isFinite(minX)) return elements;
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const span = Math.max(0.05, maxX - minX, maxY - minY);
+  const scale = 0.88 / span;
+
+  return elements.map((el) => {
+    if (el.kind === 'ellipse') {
+      return {
+        ...el,
+        cx: Number((((el.cx ?? 0) - cx) * scale).toFixed(3)),
+        cy: Number((((el.cy ?? 0) - cy) * scale).toFixed(3)),
+        rx: Number(Math.max(0.03, (el.rx ?? 0.2) * scale).toFixed(3)),
+        ry: Number(Math.max(0.03, (el.ry ?? 0.2) * scale).toFixed(3)),
+      };
+    }
+    return {
+      ...el,
+      vertices: (el.vertices ?? []).map((v) => ({
+        ...v,
+        x: Number(((v.x - cx) * scale).toFixed(3)),
+        y: Number(((v.y - cy) * scale).toFixed(3)),
+      })),
+    };
+  });
+}
+
+/**
+ * Builds the outline SVG path for a `CustomShapeRecord` or `CustomShapeFallbackData` at any `(w, h)`.
+ */
+export function buildCustomShapeOutline(
+  source: Pick<
+    CustomShapeFallbackData,
+    'pathD' | 'pathBoxW' | 'pathBoxH' | 'vertices' | 'closed' | 'elements'
+  >,
+  w: number,
+  h: number
+): string {
+  if (source.elements && source.elements.length > 0) {
+    const parts = source.elements
+      .map((el) => buildElementSvgPath(el, w, h))
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join(' ');
+  }
   if (source.vertices && source.vertices.length >= 2) {
     return buildSvgPathFromVertices(source.vertices, w, h, source.closed !== false);
   }
@@ -512,6 +883,25 @@ export function createCustomShapeSlug(name: string, fallbackPrefix = 'custom'): 
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
   return `${fallbackPrefix}-${base || Date.now().toString(36)}`;
+}
+
+/**
+ * Generates a guaranteed unique custom shape ID against all existing Project + Global IDs
+ * so creating a new shape with a matching name (e.g. default "Shape Baru") never overwrites a prior shape.
+ */
+export function createUniqueCustomShapeId(
+  name: string,
+  existingIds: Iterable<string>,
+  fallbackPrefix = 'custom'
+): string {
+  const used = new Set(existingIds);
+  const base = createCustomShapeSlug(name, fallbackPrefix);
+  if (!used.has(base)) return base;
+  let n = 2;
+  while (used.has(`${base}-${n}`)) {
+    n += 1;
+  }
+  return `${base}-${n}`;
 }
 
 export function createDefaultCustomPorts(): Port[] {

@@ -39,12 +39,19 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
   const { t } = useTranslation();
   const dispatch = useDocumentStore((s) => s.dispatch);
 
+  const isStandaloneLine = Boolean(
+    (connector.data as Record<string, unknown> | undefined)?.isStandaloneLine
+  );
   const dangling = isConnectorDangling(connector, shapeMap);
   const umlIssue = validateUmlRelation(connector, shapeMap);
   const seqData = getSequenceMessageData(connector);
   const firstLabel = getConnectorCenterLabel(connector.labels);
   const fromMult = connector.labels?.find((l) => l.t <= 0.25)?.text ?? '';
   const toMult = connector.labels?.find((l) => l.t >= 0.75)?.text ?? '';
+  const strokeHex =
+    connector.style.stroke?.startsWith('#') && connector.style.stroke.length === 7
+      ? connector.style.stroke.toUpperCase()
+      : '#64748B';
 
   const updateLabel = (text: string, tPos?: number) => {
     const nextLabels = upsertConnectorCenterLabel(connector.labels, text, tPos);
@@ -57,6 +64,12 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
 
   return (
     <div className="space-y-3 text-xs">
+      {isStandaloneLine && (
+        <div className="rounded-control bg-primary-soft px-2 py-1 font-medium text-primary">
+          Garis Bebas (Line) · Drag badan untuk geser, drag ujung untuk ubah
+        </div>
+      )}
+
       {umlIssue && (
         <div className="flex items-start gap-1.5 rounded-control border border-danger/40 bg-danger/10 px-2 py-1.5 text-danger">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -280,70 +293,69 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
         </label>
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
-        <label className="space-y-1">
-          <span className="text-muted">{t('connector.lineStyle')}</span>
-          <select
-            value={connector.style.strokeDash ?? 'solid'}
-            onChange={(e) =>
-              dispatch(
-                createUpdateConnectorCommand(connector.id, {
-                  style: {
-                    strokeDash: e.target.value as 'solid' | 'dashed' | 'dotted',
-                  },
-                })
-              )
-            }
-            className="h-7 w-full rounded-control border border-border bg-app px-1.5"
-          >
-            <option value="solid">Solid</option>
-            <option value="dashed">Dashed</option>
-            <option value="dotted">Dotted</option>
-          </select>
-        </label>
+      <div className="space-y-2 rounded-control border border-border/80 bg-app/35 p-2">
+        <div className="font-semibold text-muted">Gaya Garis</div>
 
-        <label className="space-y-1">
-          <span className="text-muted">{t('connector.jumpStyle')}</span>
-          <select
-            value={connector.jumpStyle ?? 'arc'}
-            onChange={(e) =>
-              dispatch(
-                createUpdateConnectorCommand(connector.id, {
-                  jumpStyle: e.target.value as 'none' | 'arc' | 'gap',
-                })
-              )
-            }
-            className="h-7 w-full rounded-control border border-border bg-app px-1.5"
-          >
-            <option value="arc">Arc (Bridge)</option>
-            <option value="gap">Gap</option>
-            <option value="none">None</option>
-          </select>
-        </label>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2">
-        <label className="space-y-1">
-          <span className="text-muted">{t('connector.strokeColor')}</span>
+        <div className="flex items-center gap-1.5">
           <input
             type="color"
-            value={connector.style.stroke ?? '#64748B'}
+            aria-label={t('connector.strokeColor')}
+            value={strokeHex}
             onChange={(e) =>
               dispatch(
                 createUpdateConnectorCommand(connector.id, {
-                  style: { stroke: e.target.value },
+                  style: { stroke: e.target.value.toUpperCase() },
                 })
               )
             }
-            className="h-7 w-full cursor-pointer rounded-control border border-border bg-app p-0.5"
+            className="h-7 w-9 shrink-0 cursor-pointer rounded-control border border-border bg-app p-0.5"
           />
-        </label>
+          <input
+            type="text"
+            aria-label="Hex Warna Garis"
+            defaultValue={strokeHex}
+            key={strokeHex}
+            onBlur={(e) => {
+              const raw = e.target.value.trim();
+              const hex = raw.startsWith('#') ? raw : `#${raw}`;
+              if (/^#[0-9a-fA-F]{6}$/.test(hex)) {
+                dispatch(
+                  createUpdateConnectorCommand(connector.id, {
+                    style: { stroke: hex.toUpperCase() },
+                  })
+                );
+              }
+            }}
+            className="h-7 min-w-0 flex-1 rounded-control border border-border bg-app px-2 font-mono text-[11px] uppercase"
+          />
+        </div>
 
-        <label className="space-y-1">
-          <span className="text-muted">{t('connector.strokeWidth')}</span>
+        <div className="grid grid-cols-[1fr_auto] items-center gap-1.5">
+          <div className="flex items-center gap-1">
+            {[1, 1.5, 2, 3, 4, 6].map((w) => (
+              <button
+                key={w}
+                type="button"
+                onClick={() =>
+                  dispatch(
+                    createUpdateConnectorCommand(connector.id, {
+                      style: { strokeWidth: w },
+                    })
+                  )
+                }
+                className={`h-6 flex-1 rounded border font-mono text-[10px] ${
+                  (connector.style.strokeWidth ?? 1.5) === w
+                    ? 'border-primary bg-primary-soft text-primary'
+                    : 'border-border bg-panel text-muted hover:text-ink'
+                }`}
+              >
+                {w}
+              </button>
+            ))}
+          </div>
           <BufferedNumberInput
             min={0.5}
-            max={10}
+            max={12}
             step={0.5}
             value={connector.style.strokeWidth ?? 1.5}
             onChange={(strokeWidth) =>
@@ -353,10 +365,75 @@ export const ConnectorInspector: React.FC<ConnectorInspectorProps> = ({
                 })
               )
             }
-            className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono"
+            className="h-6 w-12 rounded-control border border-border bg-app px-1.5 font-mono text-[11px]"
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-1">
+          {(['solid', 'dashed', 'dotted'] as const).map((dash) => (
+            <button
+              key={dash}
+              type="button"
+              onClick={() =>
+                dispatch(
+                  createUpdateConnectorCommand(connector.id, {
+                    style: { strokeDash: dash },
+                  })
+                )
+              }
+              className={`h-6 rounded-control border text-[11px] ${
+                (connector.style.strokeDash ?? 'solid') === dash
+                  ? 'border-primary bg-primary-soft font-medium text-primary'
+                  : 'border-border bg-panel text-muted hover:text-ink'
+              }`}
+            >
+              {dash === 'dashed' ? 'Dash' : dash === 'dotted' ? 'Dot' : 'Solid'}
+            </button>
+          ))}
+        </div>
+
+        <label className="block space-y-1">
+          <span className="flex justify-between text-muted">
+            <span>Opacity</span>
+            <span className="font-mono">
+              {Math.round((connector.style.opacity ?? 1) * 100)}%
+            </span>
+          </span>
+          <input
+            type="range"
+            min={10}
+            max={100}
+            value={Math.round((connector.style.opacity ?? 1) * 100)}
+            onChange={(e) =>
+              dispatch(
+                createUpdateConnectorCommand(connector.id, {
+                  style: { opacity: Number(e.target.value) / 100 },
+                })
+              )
+            }
+            className="w-full accent-primary"
           />
         </label>
       </div>
+
+      <label className="block space-y-1">
+        <span className="text-muted">{t('connector.jumpStyle')}</span>
+        <select
+          value={connector.jumpStyle ?? 'arc'}
+          onChange={(e) =>
+            dispatch(
+              createUpdateConnectorCommand(connector.id, {
+                jumpStyle: e.target.value as 'none' | 'arc' | 'gap',
+              })
+            )
+          }
+          className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+        >
+          <option value="arc">Arc (Bridge)</option>
+          <option value="gap">Gap</option>
+          <option value="none">None</option>
+        </select>
+      </label>
 
       <div className="space-y-1.5 border-t border-border pt-2">
         <label className="block space-y-1">

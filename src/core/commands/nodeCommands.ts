@@ -8,7 +8,13 @@ import type {
   Page,
   ShapeNode,
 } from '@/core/model/types';
-import { clamp, getShapeAABB, MIN_SHAPE_SIZE } from '@/engine/geometry/geometry';
+import {
+  clamp,
+  getShapeAABB,
+  MIN_SHAPE_SIZE,
+  normalizeAngle,
+  rotatePointAround,
+} from '@/engine/geometry/geometry';
 
 export type AlignMode = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
 export type DistributeAxis = 'horizontal' | 'vertical';
@@ -367,6 +373,80 @@ export function createScaleNodesCommand(
                 x: Math.round(mapX(wp.x)),
                 y: Math.round(mapY(wp.y)),
               }));
+            }
+          }
+        }
+      }
+    },
+  };
+}
+
+export interface GroupRotateShapeSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation: number;
+}
+
+/**
+ * Rotates a Group or Multi-Selection of shapes (plus internal free endpoints & waypoints)
+ * around a shared `center` by `deltaDeg` in a single coalesced Undo/Redo command.
+ */
+export function createRotateNodesCommand(
+  shapeSnapshots: GroupRotateShapeSnapshot[],
+  connectorSnapshots: GroupConnectorSnapshot[],
+  center: { x: number; y: number },
+  deltaDeg: number,
+  coalesceKey?: string,
+  groupSnapshots: Array<{ id: string; rotation: number }> = []
+): DocumentCommand {
+  const shapeSnapMap = new Map(shapeSnapshots.map((s) => [s.id, s]));
+  const connSnapMap = new Map(connectorSnapshots.map((c) => [c.id, c]));
+  const groupSnapMap = new Map(groupSnapshots.map((g) => [g.id, g]));
+
+  return {
+    type: 'nodes.rotateGroup',
+    label: 'Rotate selection',
+    coalesceKey,
+    apply(draft) {
+      const page = getDraftActivePage(draft);
+      if (!page || shapeSnapshots.length === 0) return;
+
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        for (const node of layer.nodes) {
+          if (node.locked) continue;
+          if (node.kind === 'group') {
+            const gSnap = groupSnapMap.get(node.id);
+            if (gSnap) {
+              node.rotation = normalizeAngle(Math.round(gSnap.rotation + deltaDeg));
+            }
+          } else if (node.kind === 'shape') {
+            const snap = shapeSnapMap.get(node.id);
+            if (!snap) continue;
+            const origCenter = { x: snap.x + snap.w / 2, y: snap.y + snap.h / 2 };
+            const rotatedCenter = rotatePointAround(origCenter, center, deltaDeg);
+            node.x = Math.round(rotatedCenter.x - snap.w / 2);
+            node.y = Math.round(rotatedCenter.y - snap.h / 2);
+            node.rotation = normalizeAngle(Math.round(snap.rotation + deltaDeg));
+          } else if (node.kind === 'connector') {
+            const snap = connSnapMap.get(node.id);
+            if (!snap) continue;
+            if (snap.fromFree && node.from.kind === 'free') {
+              const rp = rotatePointAround(snap.fromFree, center, deltaDeg);
+              node.from.point = { x: Math.round(rp.x), y: Math.round(rp.y) };
+            }
+            if (snap.toFree && node.to.kind === 'free') {
+              const rp = rotatePointAround(snap.toFree, center, deltaDeg);
+              node.to.point = { x: Math.round(rp.x), y: Math.round(rp.y) };
+            }
+            if (snap.waypoints.length > 0) {
+              node.waypoints = snap.waypoints.map((wp) => {
+                const rp = rotatePointAround(wp, center, deltaDeg);
+                return { x: Math.round(rp.x), y: Math.round(rp.y) };
+              });
             }
           }
         }

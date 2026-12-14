@@ -15,7 +15,7 @@ describe('Phase 6 Gate — Release Readiness v1.0.0, Security & License Complian
     const cargoToml = fs.readFileSync(path.join(ROOT, 'src-tauri/Cargo.toml'), 'utf8');
     const doc = createBlankDocument();
 
-    expect(pkg.version).toBe('1.3.0');
+    expect(pkg.version).toBe('1.4.0');
     expect(tauriConf.version).toBe(pkg.version);
     expect(cargoToml).toMatch(new RegExp(`^version\\s*=\\s*"${pkg.version.replace(/\./g, '\\.')}"`, 'm'));
     expect(doc.meta.appVersion).toBe(pkg.version);

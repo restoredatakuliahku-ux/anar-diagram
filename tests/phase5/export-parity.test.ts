@@ -39,7 +39,9 @@ describe('Phase 5 Gate — 10 Starter Templates, SVG Shared-IR Export, Vector PD
 
     const erdDoc = STARTER_TEMPLATES.find((t) => t.id === 'erd-ecommerce')!.build();
     const erdSvg = exportPageToSvg(erdDoc, erdDoc.pages[0]);
-    expect(erdSvg).toContain('[PK] id');
+    expect(erdSvg).toContain('#FEF3C7');
+    expect(erdSvg).toContain('>PK</text>');
+    expect(erdSvg).toContain('>id</text>');
     expect(erdSvg).toContain('orders');
 
     const seqDoc = STARTER_TEMPLATES.find((t) => t.id === 'uml-sequence-auth')!.build();

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, ChevronDown, ChevronRight, Pencil, Search, Star, Trash2 } from 'lucide-react';
 import {
@@ -10,12 +10,17 @@ import {
   type ShapeDefinition,
 } from '@/engine/shapes/shapeRegistry';
 import type { ContainerNode, CustomShapeRecord, DiagramMode } from '@/core/model/types';
-import { useEditorStore } from '@/core/store/useEditorStore';
+import {
+  useEditorStore,
+  type LibraryDragState,
+  type StandaloneLinePreset,
+} from '@/core/store/useEditorStore';
 
 export interface ShapeLibraryPanelProps {
   diagramMode?: DiagramMode;
   onInsertAtCenter: (shapeType: string) => void;
   onInsertContainerAtCenter: (containerType: ContainerNode['containerType']) => void;
+  onInsertLineAtCenter?: (preset: StandaloneLinePreset) => void;
   onOpenCustomShapeEditor?: () => void;
   onEditCustomShape?: (
     record: CustomShapeRecord,
@@ -27,6 +32,16 @@ export interface ShapeLibraryPanelProps {
   ) => void;
   refreshKey?: number;
 }
+
+const STANDALONE_LINE_ITEMS: Array<{
+  preset: StandaloneLinePreset;
+  labelId: string;
+  labelEn: string;
+}> = [
+  { preset: 'solid', labelId: 'Garis Lurus', labelEn: 'Straight Line' },
+  { preset: 'arrow', labelId: 'Garis Panah', labelEn: 'Arrow Line' },
+  { preset: 'dashed', labelId: 'Garis Putus', labelEn: 'Dashed Line' },
+];
 
 const CATEGORY_LABELS: Record<ShapeCategory, string> = {
   general: 'library.general',
@@ -61,24 +76,62 @@ const ShapeThumb: React.FC<{ def: ShapeDefinition }> = ({ def }) => {
 
   return (
     <svg viewBox={viewBox} className="pointer-events-none h-7 w-11 shrink-0 overflow-hidden select-none">
-      <path
-        d={ir.outline}
-        fill={fill}
-        stroke={stroke}
-        strokeWidth={1.5}
-        vectorEffect="non-scaling-stroke"
-        strokeDasharray={def.type === 'textbox' ? '2 2' : undefined}
-      />
-      {ir.details?.map((d, idx) => (
-        <path
-          key={idx}
-          d={d}
-          fill="none"
-          stroke={stroke}
-          strokeWidth={1.25}
-          vectorEffect="non-scaling-stroke"
-        />
-      ))}
+      {ir.subLayers && ir.subLayers.length > 0 ? (
+        ir.subLayers.map((sl, idx) => {
+          const slFill =
+            sl.fill === 'none' || !sl.closed
+              ? 'none'
+              : sl.fill && sl.fill !== 'inherit'
+                ? sl.fill
+                : fill;
+          const slStroke =
+            sl.stroke === 'none'
+              ? 'none'
+              : sl.stroke && sl.stroke !== 'inherit'
+                ? sl.stroke
+                : stroke;
+          const dashArr =
+            sl.strokeDash === 'dashed'
+              ? '4 3'
+              : sl.strokeDash === 'dotted'
+                ? '1.5 2.5'
+                : undefined;
+          return (
+            <path
+              key={idx}
+              d={sl.d}
+              fill={slFill}
+              stroke={slStroke}
+              strokeWidth={sl.strokeWidth ?? 1.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray={dashArr}
+              vectorEffect="non-scaling-stroke"
+            />
+          );
+        })
+      ) : (
+        <>
+          <path
+            d={ir.outline}
+            fill={fill}
+            stroke={stroke}
+            strokeWidth={1.5}
+            vectorEffect="non-scaling-stroke"
+            strokeDasharray={def.type === 'textbox' ? '2 2' : undefined}
+          />
+          {ir.details?.map((d, idx) => (
+            <path
+              key={idx}
+              d={d}
+              fill="none"
+              stroke={stroke}
+              strokeWidth={1.25}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+        </>
+      )}
     </svg>
   );
 };
@@ -87,6 +140,7 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
   diagramMode,
   onInsertAtCenter,
   onInsertContainerAtCenter,
+  onInsertLineAtCenter,
   onOpenCustomShapeEditor,
   onEditCustomShape,
   onDeleteCustomShape,
@@ -98,13 +152,67 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
   const activeTool = useEditorStore((s) => s.activeTool);
   const placingShapeType = useEditorStore((s) => s.placingShapeType);
   const placingContainerType = useEditorStore((s) => s.placingContainerType);
+  const placingLinePreset = useEditorStore((s) => s.placingLinePreset);
+  const libraryDrag = useEditorStore((s) => s.libraryDrag);
+  const viewportZoom = useEditorStore((s) => s.viewport.zoom);
   const favoriteShapes = useEditorStore((s) => s.favoriteShapes);
   const startPlacingShape = useEditorStore((s) => s.startPlacingShape);
   const startPlacingContainer = useEditorStore((s) => s.startPlacingContainer);
+  const startPlacingLine = useEditorStore((s) => s.startPlacingLine);
+  const setLibraryDrag = useEditorStore((s) => s.setLibraryDrag);
   const toggleFavoriteShape = useEditorStore((s) => s.toggleFavoriteShape);
 
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const didPointerDragRef = useRef(false);
+
+  /**
+   * Cross-OS pointer-based drag initiation (immune to Windows Tauri 2 WebView2 OLE DnD quirks).
+   */
+  const startPointerDrag = (
+    kind: LibraryDragState['kind'],
+    itemType: string,
+    label: string,
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    if (e.button !== 0) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('button')) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+
+    const onMove = (ev: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+        dragging = true;
+        didPointerDragRef.current = true;
+      }
+      setLibraryDrag({
+        kind,
+        itemType,
+        label,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+      });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      if (dragging) {
+        window.setTimeout(() => {
+          didPointerDragRef.current = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  };
 
   const orderedCategories = useMemo(
     () => getDiagramModeConfig(diagramMode).priorityCategories,
@@ -146,12 +254,11 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
     return (
       <div
         key={def.type}
-        draggable
-        onDragStart={(e) => {
-          e.dataTransfer.setData('application/x-flowforge-shape', def.type);
-          e.dataTransfer.effectAllowed = 'copy';
+        onPointerDown={(e) => startPointerDrag('shape', def.type, label, e)}
+        onClick={() => {
+          if (didPointerDragRef.current) return;
+          startPlacingShape(def.type);
         }}
-        onClick={() => startPlacingShape(def.type)}
         onDoubleClick={() => onInsertAtCenter(def.type)}
         title={`${label} — Drag, Click, or Double-click`}
         className={`group relative flex select-none cursor-grab flex-col items-center gap-1 rounded-control border p-1.5 text-center transition-all active:scale-[0.98] active:cursor-grabbing ${
@@ -312,6 +419,75 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
           </div>
         )}
 
+        {/* Standalone Lines (Phase 17: Insert Line) */}
+        {(!query.trim() ||
+          STANDALONE_LINE_ITEMS.some((li) =>
+            `${li.labelId} ${li.labelEn} line garis`.toLowerCase().includes(query.trim().toLowerCase())
+          )) && (
+          <div>
+            <button
+              type="button"
+              onClick={() => toggleSection('lines')}
+              className="mb-1.5 flex w-full items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-muted hover:text-ink"
+            >
+              {collapsed.lines ? (
+                <ChevronRight className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+              {lang === 'id' ? 'Garis' : 'Lines'} ({STANDALONE_LINE_ITEMS.length})
+            </button>
+            {!collapsed.lines && (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
+                {STANDALONE_LINE_ITEMS.map((item) => {
+                  const label = lang === 'id' ? item.labelId : item.labelEn;
+                  const isPlacingLine =
+                    activeTool === 'place' && placingLinePreset === item.preset;
+                  return (
+                    <div
+                      key={item.preset}
+                      onPointerDown={(e) => startPointerDrag('line', item.preset, label, e)}
+                      onClick={() => {
+                        if (didPointerDragRef.current) return;
+                        startPlacingLine(item.preset);
+                      }}
+                      onDoubleClick={() => onInsertLineAtCenter?.(item.preset)}
+                      title={`${label} — Drag, Click, or Double-click`}
+                      className={`flex select-none cursor-grab flex-col items-center gap-1 rounded-control border p-1.5 text-center transition-all active:scale-[0.98] active:cursor-grabbing ${
+                        isPlacingLine
+                          ? 'border-primary bg-primary-soft text-primary shadow-sm'
+                          : 'border-border hover:border-primary/70 hover:bg-primary-soft/50 hover:shadow-sm'
+                      }`}
+                    >
+                      <svg
+                        viewBox="0 0 44 24"
+                        className="pointer-events-none h-7 w-11 shrink-0 select-none"
+                      >
+                        <line
+                          x1="4"
+                          y1="12"
+                          x2={item.preset === 'arrow' ? '34' : '40'}
+                          y2="12"
+                          stroke="#4F46E5"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeDasharray={item.preset === 'dashed' ? '5 3' : undefined}
+                        />
+                        {item.preset === 'arrow' && (
+                          <path d="M 40 12 L 32 7.5 L 34 12 L 32 16.5 Z" fill="#4F46E5" />
+                        )}
+                      </svg>
+                      <span className="pointer-events-none w-full truncate text-[11px] leading-tight">
+                        {label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Categories ordered by active Diagram Mode */}
         {orderedCategories.map((catId) => {
           const items = builtinFiltered.filter((d) => d.category === catId);
@@ -364,15 +540,13 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
                   return (
                     <div
                       key={c.containerType}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData(
-                          'application/x-flowforge-container',
-                          c.containerType
-                        );
-                        e.dataTransfer.effectAllowed = 'copy';
+                      onPointerDown={(e) =>
+                        startPointerDrag('container', c.containerType, label, e)
+                      }
+                      onClick={() => {
+                        if (didPointerDragRef.current) return;
+                        startPlacingContainer(c.containerType);
                       }}
-                      onClick={() => startPlacingContainer(c.containerType)}
                       onDoubleClick={() => onInsertContainerAtCenter(c.containerType)}
                       title={`${label} — Drag, Click, or Double-click`}
                       className={`flex select-none cursor-grab flex-col items-center gap-1 rounded-control border border-dashed p-1.5 text-center transition-all active:scale-[0.98] active:cursor-grabbing ${
@@ -393,6 +567,142 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Cross-OS Floating Live Shape Preview (clean, zero heavy shadow halo) */}
+      {libraryDrag &&
+        (() => {
+          const z = Math.max(0.35, Math.min(1.5, viewportZoom));
+          if (libraryDrag.kind === 'shape') {
+            const def = getShapeDefinition(libraryDrag.itemType);
+            const w = Math.max(48, Math.min(260, def.defaultW * z));
+            const h = Math.max(34, Math.min(200, def.defaultH * z));
+            const ir = def.buildIR(
+              def.defaultW,
+              def.defaultH,
+              def.defaultStyle.cornerRadius ?? 0
+            );
+            const fill =
+              def.defaultStyle.fillType === 'none' || def.defaultStyle.fill === 'transparent'
+                ? 'none'
+                : (def.defaultStyle.fill ?? '#EEF0FF');
+            const stroke =
+              def.defaultStyle.stroke === 'transparent'
+                ? '#64748B'
+                : (def.defaultStyle.stroke ?? '#4F46E5');
+            const pad = 6;
+            const vb = `${-def.defaultW / 2 - pad} ${-def.defaultH / 2 - pad} ${def.defaultW + pad * 2} ${def.defaultH + pad * 2}`;
+            return (
+              <div
+                style={{
+                  left: libraryDrag.clientX - w / 2,
+                  top: libraryDrag.clientY - h / 2,
+                  width: w,
+                  height: h,
+                }}
+                className="pointer-events-none fixed z-50 select-none opacity-85"
+              >
+                <svg viewBox={vb} className="h-full w-full overflow-visible">
+                  {ir.subLayers && ir.subLayers.length > 0 ? (
+                    ir.subLayers.map((sl, idx) => (
+                      <path
+                        key={idx}
+                        d={sl.d}
+                        fill={
+                          sl.fill === 'none' || !sl.closed
+                            ? 'none'
+                            : sl.fill && sl.fill !== 'inherit'
+                              ? sl.fill
+                              : fill
+                        }
+                        stroke={
+                          sl.stroke === 'none'
+                            ? 'none'
+                            : sl.stroke && sl.stroke !== 'inherit'
+                              ? sl.stroke
+                              : stroke
+                        }
+                        strokeWidth={sl.strokeWidth ?? 1.5}
+                        strokeDasharray={
+                          sl.strokeDash === 'dashed'
+                            ? '6 4'
+                            : sl.strokeDash === 'dotted'
+                              ? '2 3'
+                              : undefined
+                        }
+                      />
+                    ))
+                  ) : (
+                    <>
+                      <path
+                        d={ir.outline}
+                        fill={fill}
+                        stroke={stroke}
+                        strokeWidth={1.5}
+                        strokeDasharray={def.type === 'textbox' ? '4 3' : undefined}
+                      />
+                      {ir.details?.map((d, idx) => (
+                        <path key={idx} d={d} fill="none" stroke={stroke} strokeWidth={1.3} />
+                      ))}
+                    </>
+                  )}
+                </svg>
+              </div>
+            );
+          }
+
+          if (libraryDrag.kind === 'line') {
+            const w = Math.max(80, Math.min(220, 160 * z));
+            const h = 24;
+            const preset = libraryDrag.itemType;
+            return (
+              <div
+                style={{
+                  left: libraryDrag.clientX - w / 2,
+                  top: libraryDrag.clientY - h / 2,
+                  width: w,
+                  height: h,
+                }}
+                className="pointer-events-none fixed z-50 select-none opacity-85"
+              >
+                <svg viewBox={`0 0 ${w} ${h}`} className="h-full w-full overflow-visible">
+                  <line
+                    x1={2}
+                    y1={h / 2}
+                    x2={preset === 'arrow' ? w - 8 : w - 2}
+                    y2={h / 2}
+                    stroke="#334155"
+                    strokeWidth={2}
+                    strokeLinecap="round"
+                    strokeDasharray={preset === 'dashed' ? '6 4' : undefined}
+                  />
+                  {preset === 'arrow' && (
+                    <path
+                      d={`M ${w - 2} ${h / 2} L ${w - 11} ${h / 2 - 4.5} L ${w - 9} ${h / 2} L ${w - 11} ${h / 2 + 4.5} Z`}
+                      fill="#334155"
+                    />
+                  )}
+                </svg>
+              </div>
+            );
+          }
+
+          // Container preview
+          const cw = Math.max(120, Math.min(240, 200 * z));
+          const ch = Math.max(80, Math.min(160, 130 * z));
+          return (
+            <div
+              style={{
+                left: libraryDrag.clientX - cw / 2,
+                top: libraryDrag.clientY - ch / 2,
+                width: cw,
+                height: ch,
+              }}
+              className="pointer-events-none fixed z-50 flex items-start rounded-control border border-dashed border-primary/80 bg-primary-soft/30 px-2 py-1 text-[11px] font-medium text-primary opacity-85"
+            >
+              {libraryDrag.label}
+            </div>
+          );
+        })()}
     </div>
   );
 };

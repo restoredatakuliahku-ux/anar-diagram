@@ -10,6 +10,7 @@ import type {
 import { buildShapePathIR } from '@/engine/shapes/shapeRegistry';
 import { getShapeAABB, mergeRects } from '@/engine/geometry/geometry';
 import { resolveConnectorGeometry, getPointAtRatio } from '@/engine/connectors/connectorGeometry';
+import { computeExportRoutedWaypoints } from '@/engine/export/exportRouting';
 import { deriveGradientEndColor } from '@/engine/styling/stylePresets';
 import {
   layoutWrappedText,
@@ -226,6 +227,8 @@ export function exportPageToSvg(
     }
   }
 
+  const routedWaypoints = computeExportRoutedWaypoints(shapes, connectors, shapeMap);
+
   const defs: string[] = [];
   const body: string[] = [];
 
@@ -242,7 +245,8 @@ export function exportPageToSvg(
     body.push(renderContainerSvg(c));
   }
 
-  // 2. Shapes via Shared Path IR + UML Class + ERD Table
+  // 2. Shapes via Shared Path IR + UML Class + ERD Table (defer `textbox` above connectors)
+  const deferredTextboxesSvg: string[] = [];
   for (const s of shapes) {
     const cx = s.x + s.w / 2;
     const cy = s.y + s.h / 2;
@@ -322,6 +326,25 @@ export function exportPageToSvg(
           `<text x="0" y="${(s.h / 2 + 16).toFixed(1)}" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="11" fill="#475569">${escapeXml(caption)}</text>`
         );
       }
+    } else if (ir.subLayers && ir.subLayers.length > 0) {
+      for (const sl of ir.subLayers) {
+        const slFill =
+          sl.fill === 'none' || !sl.closed
+            ? 'none'
+            : sl.fill && sl.fill !== 'inherit'
+              ? sl.fill
+              : fillAttr;
+        const slStroke =
+          sl.stroke === 'none'
+            ? 'none'
+            : sl.stroke && sl.stroke !== 'inherit'
+              ? sl.stroke
+              : stroke;
+        const slSw = sl.strokeWidth ?? sw;
+        inner.push(
+          `<path d="${sl.d}" fill="${slFill}" stroke="${slStroke}" stroke-width="${slSw}" stroke-linecap="round" stroke-linejoin="round"${dashArrayAttr(sl.strokeDash ?? s.style.strokeDash)}/>`
+        );
+      }
     } else {
       inner.push(
         `<path d="${ir.outline}" fill="${fillAttr}" stroke="${stroke}" stroke-width="${sw}"${dashArrayAttr(s.style.strokeDash)}/>`
@@ -341,70 +364,121 @@ export function exportPageToSvg(
     const erdData = getErdEntityData(s);
     const hw = s.w / 2;
     const hh = s.h / 2;
+    const safeNodeId = s.id.replace(/[^a-zA-Z0-9_-]/g, '_');
 
     if (umlClass) {
+      const clipId = `clip-uml-${safeNodeId}`;
+      defs.push(`<clipPath id="${clipId}"><path d="${ir.outline}"/></clipPath>`);
       const headerH = umlClass.stereotype === 'class' ? 36 : 48;
-      inner.push(
+      const umlInner: string[] = [];
+      umlInner.push(
         `<rect x="${-hw}" y="${-hh}" width="${s.w}" height="${headerH}" fill="${stroke}18"/>`
       );
-      inner.push(
+      umlInner.push(
         `<line x1="${-hw}" y1="${-hh + headerH}" x2="${hw}" y2="${-hh + headerH}" stroke="${stroke}" stroke-width="1"/>`
       );
       if (umlClass.stereotype !== 'class') {
-        inner.push(
-          `<text x="0" y="${-hh + 17}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="${stroke}">«${escapeXml(umlClass.stereotype)}»</text>`
+        umlInner.push(
+          `<text x="0" y="${-hh + 14}" text-anchor="middle" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="10" fill="${stroke}">«${escapeXml(umlClass.stereotype)}»</text>`
         );
-        inner.push(
-          `<text x="0" y="${-hh + 37}" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="700" fill="#1B1F27">${escapeXml(umlClass.className)}</text>`
+        umlInner.push(
+          `<text x="0" y="${-hh + 33}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="13" font-weight="700" font-style="${umlClass.stereotype === 'abstract' ? 'italic' : 'normal'}" fill="#1B1F27">${escapeXml(umlClass.className)}</text>`
         );
       } else {
-        inner.push(
-          `<text x="0" y="${-hh + 22}" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="700" fill="#1B1F27">${escapeXml(umlClass.className)}</text>`
+        umlInner.push(
+          `<text x="0" y="${-hh + headerH / 2}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="13" font-weight="700" fill="#1B1F27">${escapeXml(umlClass.className)}</text>`
         );
       }
 
       let cyPos = -hh + headerH;
       if (umlClass.showAttributes) {
         umlClass.attributes.forEach((a, i) => {
-          inner.push(
-            `<text x="${-hw + 8}" y="${cyPos + 18 + i * 20}" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#1B1F27">${escapeXml(formatUmlMember(a, false))}</text>`
+          umlInner.push(
+            `<text x="${-hw + 8}" y="${cyPos + 15 + i * 20}" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#1B1F27">${escapeXml(formatUmlMember(a, false))}</text>`
           );
         });
         cyPos += Math.max(1, umlClass.attributes.length) * 20 + 10;
         if (umlClass.showMethods) {
-          inner.push(
+          umlInner.push(
             `<line x1="${-hw}" y1="${cyPos}" x2="${hw}" y2="${cyPos}" stroke="${stroke}" stroke-width="1"/>`
           );
         }
       }
       if (umlClass.showMethods) {
         umlClass.methods.forEach((m, i) => {
-          inner.push(
-            `<text x="${-hw + 8}" y="${cyPos + 18 + i * 20}" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#1B1F27">${escapeXml(formatUmlMember(m, true))}</text>`
+          umlInner.push(
+            `<text x="${-hw + 8}" y="${cyPos + 15 + i * 20}" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#1B1F27">${escapeXml(formatUmlMember(m, true))}</text>`
           );
         });
       }
-    } else if (erdData) {
-      const headerH = 34;
-      inner.push(
-        `<rect x="${-hw}" y="${-hh}" width="${s.w}" height="${headerH}" fill="${stroke}20"/>`
-      );
-      inner.push(
-        `<line x1="${-hw}" y1="${-hh + headerH}" x2="${hw}" y2="${-hh + headerH}" stroke="${stroke}" stroke-width="1"/>`
-      );
-      inner.push(
-        `<text x="0" y="${-hh + 21}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700" fill="#1B1F27">${escapeXml(erdData.tableName)}</text>`
-      );
-      erdData.columns.forEach((col, i) => {
-        const y = -hh + headerH + 19 + i * 22;
-        const badge = col.isPk ? '[PK] ' : col.isFk ? '[FK] ' : '';
+      inner.push(`<g clip-path="url(#${clipId})">${umlInner.join('')}</g>`);
+      if (stroke !== 'none' && sw > 0) {
         inner.push(
-          `<text x="${-hw + 8}" y="${y}" font-family="JetBrains Mono, monospace" font-size="11" fill="#1B1F27">${escapeXml(badge + col.name)}</text>`
+          `<path d="${ir.outline}" fill="none" stroke="${stroke}" stroke-width="${sw}"${dashArrayAttr(s.style.strokeDash)}/>`
         );
-        inner.push(
-          `<text x="${hw - 8}" y="${y}" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#64748B">${escapeXml(col.dataType)}</text>`
+      }
+    } else if (erdData) {
+      const clipId = `clip-erd-${safeNodeId}`;
+      defs.push(`<clipPath id="${clipId}"><path d="${ir.outline}"/></clipPath>`);
+      const headerH = 34;
+      const rowH = 22;
+      const erdStroke = stroke !== 'none' ? stroke : '#0EA5E9';
+      const erdInner: string[] = [];
+
+      erdInner.push(
+        `<rect x="${-hw}" y="${-hh}" width="${s.w}" height="${headerH}" fill="${erdStroke}20"/>`
+      );
+      erdInner.push(
+        `<line x1="${-hw}" y1="${-hh + headerH}" x2="${hw}" y2="${-hh + headerH}" stroke="${erdStroke}" stroke-width="1"/>`
+      );
+      erdInner.push(
+        `<text x="0" y="${(-hh + headerH / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700" fill="#1B1F27">${escapeXml(erdData.tableName)}</text>`
+      );
+
+      erdData.columns.forEach((col, i) => {
+        const cy = -hh + headerH + 4 + i * rowH + rowH / 2;
+        let nameX = -hw + 8;
+
+        if (col.isPk) {
+          erdInner.push(
+            `<rect x="${nameX.toFixed(1)}" y="${(cy - 7).toFixed(1)}" width="22" height="14" rx="2" fill="#FEF3C7"/>`
+          );
+          erdInner.push(
+            `<text x="${(nameX + 11).toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700" fill="#B45309">PK</text>`
+          );
+          nameX += 26;
+        } else if (col.isFk) {
+          erdInner.push(
+            `<rect x="${nameX.toFixed(1)}" y="${(cy - 7).toFixed(1)}" width="22" height="14" rx="2" fill="#E0F2FE"/>`
+          );
+          erdInner.push(
+            `<text x="${(nameX + 11).toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700" fill="#0369A1">FK</text>`
+          );
+          nameX += 26;
+        }
+
+        erdInner.push(
+          `<text x="${nameX.toFixed(1)}" y="${cy.toFixed(1)}" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="${col.isPk ? '600' : '400'}" fill="#1B1F27">${escapeXml(col.name)}</text>`
+        );
+        erdInner.push(
+          `<text x="${(hw - 8).toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="end" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#64748B">${escapeXml(col.dataType)}</text>`
         );
       });
+
+      inner.push(`<g clip-path="url(#${clipId})">${erdInner.join('')}</g>`);
+      // Re-stroke outline & weak-entity double border crisply over clipped header tint
+      if (stroke !== 'none' && sw > 0) {
+        inner.push(
+          `<path d="${ir.outline}" fill="none" stroke="${stroke}" stroke-width="${sw}"${dashArrayAttr(s.style.strokeDash)}/>`
+        );
+        if (ir.details) {
+          for (const d of ir.details) {
+            inner.push(
+              `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}"/>`
+            );
+          }
+        }
+      }
     } else if (s.text?.content) {
       const fontSize = s.text.fontSize ?? 13;
       const fontFamily = normalizeFontFamily(s.text.fontFamily, Boolean(doc.theme.sketchMode));
@@ -457,9 +531,12 @@ export function exportPageToSvg(
       }
     }
 
-    body.push(
-      `<g data-shape-id="${escapeXml(s.id)}" transform="${transforms.join(' ')}"${opacityAttr}>${inner.join('')}</g>`
-    );
+    const shapeGroup = `<g data-shape-id="${escapeXml(s.id)}" transform="${transforms.join(' ')}"${opacityAttr}>${inner.join('')}</g>`;
+    if (s.shapeType === 'textbox') {
+      deferredTextboxesSvg.push(shapeGroup);
+    } else {
+      body.push(shapeGroup);
+    }
   }
 
   // 2b. Sequence Activation Bars
@@ -472,13 +549,18 @@ export function exportPageToSvg(
     }
   }
 
-  // 3. Connectors
+  // 3. Connectors (Pass 3a: lines & markers, Pass 3b: ALL connector labels on top)
+  const deferredConnectorLabelsSvg: string[] = [];
   for (const conn of connectors) {
-    const res = resolveConnectorGeometry(conn, shapeMap);
+    const res = resolveConnectorGeometry(conn, shapeMap, routedWaypoints);
     if (!res || res.points.length < 2) continue;
 
     const stroke = conn.style.stroke ?? '#64748B';
     const sw = conn.style.strokeWidth ?? 1.5;
+    const connOpacityAttr =
+      conn.style.opacity !== undefined && conn.style.opacity < 1
+        ? ` opacity="${conn.style.opacity}"`
+        : '';
     let d: string;
     if (res.isCurved && res.bezier) {
       const [p0, cp1, cp2, p3] = res.bezier;
@@ -522,25 +604,36 @@ export function exportPageToSvg(
         );
         const pillW = maxW + 12;
         const pillH = lines.length * lineH + 6;
+        const labelParts: string[] = [];
         if (lbl.background !== false) {
-          parts.push(
+          labelParts.push(
             `<rect x="${(pos.x - pillW / 2).toFixed(1)}" y="${(pos.y - pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH.toFixed(1)}" rx="4" fill="#FFFFFF"/>`
           );
         }
-        const firstY = pos.y - ((lines.length - 1) * lineH) / 2 + 4;
+        const firstY = pos.y - ((lines.length - 1) * lineH) / 2;
         const tspans = lines
           .map(
             (line, idx) =>
-              `<tspan x="${pos.x.toFixed(1)}" y="${(firstY + idx * lineH).toFixed(1)}">${escapeXml(line)}</tspan>`
+              `<tspan x="${pos.x.toFixed(1)}" y="${(firstY + idx * lineH).toFixed(1)}" dominant-baseline="central">${escapeXml(line)}</tspan>`
           )
           .join('');
-        parts.push(
+        labelParts.push(
           `<text text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="12" fill="#1B1F27">${tspans}</text>`
         );
+        deferredConnectorLabelsSvg.push(labelParts.join(''));
       }
     }
 
-    body.push(`<g data-connector-id="${escapeXml(conn.id)}">${parts.join('')}</g>`);
+    body.push(
+      `<g data-connector-id="${escapeXml(conn.id)}"${connOpacityAttr}>${parts.join('')}</g>`
+    );
+  }
+
+  for (const lblSvg of deferredConnectorLabelsSvg) {
+    body.push(lblSvg);
+  }
+  for (const tbSvg of deferredTextboxesSvg) {
+    body.push(tbSvg);
   }
 
   const docTitle = `${doc.title} — ${page.name}`;

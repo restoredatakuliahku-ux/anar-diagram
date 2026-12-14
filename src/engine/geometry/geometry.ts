@@ -245,6 +245,123 @@ export function hitTestTransformHandles(
   return null;
 }
 
+export type OuterCornerId = 'nw' | 'ne' | 'se' | 'sw';
+
+/**
+ * Computes the tight Oriented Bounding Box (OBB) wrapping `shapes` at a given `rotationDeg`.
+ * The returned rect's center `(x + w/2, y + h/2)` is in world space; rotating the rect around
+ * its center by `rotationDeg` aligns tightly with all rotated children.
+ */
+export function computeOrientedBounds(
+  shapes: ShapeNode[],
+  rotationDeg = 0
+): Rect | null {
+  if (shapes.length === 0) return null;
+  const norm = normalizeAngle(rotationDeg);
+  if (norm === 0) {
+    return mergeRects(shapes.map((s) => getShapeAABB(s)));
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const origin: Point = { x: 0, y: 0 };
+
+  for (const s of shapes) {
+    const center = getShapeCenter(s);
+    const rawCorners: Point[] = [
+      { x: s.x, y: s.y },
+      { x: s.x + s.w, y: s.y },
+      { x: s.x + s.w, y: s.y + s.h },
+      { x: s.x, y: s.y + s.h },
+    ];
+    for (const c of rawCorners) {
+      const worldPt = s.rotation ? rotatePointAround(c, center, s.rotation) : c;
+      const localPt = rotatePointAround(worldPt, origin, -norm);
+      if (localPt.x < minX) minX = localPt.x;
+      if (localPt.y < minY) minY = localPt.y;
+      if (localPt.x > maxX) maxX = localPt.x;
+      if (localPt.y > maxY) maxY = localPt.y;
+    }
+  }
+
+  const w = Math.max(1, maxX - minX);
+  const h = Math.max(1, maxY - minY);
+  const worldCenter = rotatePointAround(
+    { x: (minX + maxX) / 2, y: (minY + maxY) / 2 },
+    origin,
+    norm
+  );
+  return {
+    x: worldCenter.x - w / 2,
+    y: worldCenter.y - h / 2,
+    w,
+    h,
+  };
+}
+
+/**
+ * Returns the top rotate handle position for a bounding rect (optionally rotated around its center).
+ */
+export function getRectRotateHandle(rect: Rect, zoom: number, rotationDeg = 0): Point {
+  const offsetWorld = ROTATE_HANDLE_OFFSET / Math.max(zoom, 0.2);
+  const pt: Point = { x: rect.x + rect.w / 2, y: rect.y - offsetWorld };
+  if (!rotationDeg) return pt;
+  const center: Point = { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+  return rotatePointAround(pt, center, rotationDeg);
+}
+
+/**
+ * Figma-style outer corner rotation hit-test:
+ * Returns `'nw' | 'ne' | 'se' | 'sw'` when pointer sits OUTSIDE the rect within the outer halo
+ * (`innerRadiusPx < dist <= outerRadiusPx`) of a corner, never stealing inner resize handles.
+ */
+export function hitTestOuterCornerRotateZone(
+  worldPoint: Point,
+  rect: Rect,
+  zoom: number,
+  rotationDeg = 0,
+  innerRadiusPx = 9,
+  outerRadiusPx = 28
+): OuterCornerId | null {
+  const center: Point = { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 };
+  const local =
+    rotationDeg !== 0
+      ? rotatePointAround(worldPoint, center, -rotationDeg)
+      : worldPoint;
+
+  // Must lie strictly outside the bounding box so inside-box drags always move/resize cleanly
+  const isInside =
+    local.x >= rect.x &&
+    local.x <= rect.x + rect.w &&
+    local.y >= rect.y &&
+    local.y <= rect.y + rect.h;
+  if (isInside) return null;
+
+  const safeZoom = Math.max(zoom, 0.15);
+  const innerWorld = innerRadiusPx / safeZoom;
+  const outerWorld = outerRadiusPx / safeZoom;
+
+  const corners: Array<{ id: OuterCornerId; x: number; y: number }> = [
+    { id: 'nw', x: rect.x, y: rect.y },
+    { id: 'ne', x: rect.x + rect.w, y: rect.y },
+    { id: 'se', x: rect.x + rect.w, y: rect.y + rect.h },
+    { id: 'sw', x: rect.x, y: rect.y + rect.h },
+  ];
+
+  let best: OuterCornerId | null = null;
+  let bestDist = Infinity;
+  for (const c of corners) {
+    const d = Math.hypot(local.x - c.x, local.y - c.y);
+    if (d > innerWorld && d <= outerWorld && d < bestDist) {
+      bestDist = d;
+      best = c.id;
+    }
+  }
+  return best;
+}
+
 /**
  * Computes resized rect in shape's local coordinate space, preserving aspect ratio if requested.
  */
@@ -295,9 +412,9 @@ export function computeResizedRect(
   return { x: left, y: top, w, h };
 }
 
-export function getRectResizeHandles(rect: Rect): HandlePosition[] {
+export function getRectResizeHandles(rect: Rect, rotationDeg = 0): HandlePosition[] {
   const { x, y, w, h } = rect;
-  return [
+  const local: HandlePosition[] = [
     { id: 'nw', point: { x, y } },
     { id: 'n', point: { x: x + w / 2, y } },
     { id: 'ne', point: { x: x + w, y } },
@@ -307,6 +424,12 @@ export function getRectResizeHandles(rect: Rect): HandlePosition[] {
     { id: 'sw', point: { x, y: y + h } },
     { id: 'w', point: { x, y: y + h / 2 } },
   ];
+  if (!rotationDeg) return local;
+  const center: Point = { x: x + w / 2, y: y + h / 2 };
+  return local.map((item) => ({
+    id: item.id,
+    point: rotatePointAround(item.point, center, rotationDeg),
+  }));
 }
 
 export function snapValue(value: number, gridSize: number, enabled: boolean): number {

@@ -67,7 +67,11 @@ import {
   createAddNodesWithAssetsCommand,
   useDocumentStore,
 } from '@/core/store/useDocumentStore';
-import { useEditorStore, type UiThemeMode } from '@/core/store/useEditorStore';
+import {
+  useEditorStore,
+  type StandaloneLinePreset,
+  type UiThemeMode,
+} from '@/core/store/useEditorStore';
 import {
   cloneNodesWithNewIds,
   createAlignNodesCommand,
@@ -81,7 +85,11 @@ import {
   createUngroupNodesCommand,
   createUpdateGridCommand,
 } from '@/core/commands/nodeCommands';
-import { createQuickCreateConnectedShapeCommand } from '@/core/commands/connectorCommands';
+import {
+  createAddConnectorCommand,
+  createQuickCreateConnectedShapeCommand,
+} from '@/core/commands/connectorCommands';
+import { createStandaloneLineNode } from '@/engine/connectors/connectorGeometry';
 import {
   createAddContainerCommand,
   createSetDiagramModeCommand,
@@ -107,6 +115,7 @@ import type {
   ContainerNode,
   CustomShapeRecord,
   DiagramMode,
+  Page,
   ShapeNode,
 } from '@/core/model/types';
 import {
@@ -118,6 +127,7 @@ import {
 } from '@/engine/shapes/shapeRegistry';
 import {
   createDeleteProjectCustomShapeCommand,
+  createUniqueCustomShapeId,
   createUpsertProjectCustomShapeCommand,
   deleteGlobalCustomShape,
   loadGlobalCustomShapes,
@@ -348,6 +358,8 @@ export const EditorShell: React.FC = () => {
     workerRouteMs: null,
   });
   const stageSizeRef = useRef({ width: 900, height: 640 });
+  const hasInitialFittedRef = useRef(false);
+  const lastFittedDocIdRef = useRef<string | null>(null);
 
   const isDark = uiThemeMode === 'dark' || (uiThemeMode === 'system' && systemDark);
   const scene = useMemo(() => buildFlattenedScene(doc), [doc]);
@@ -580,6 +592,80 @@ export const EditorShell: React.FC = () => {
     [viewport, dispatch, setSelection]
   );
 
+  const handleInsertLineAtCenter = useCallback(
+    (preset: StandaloneLinePreset = 'solid') => {
+      const cx = (stageSizeRef.current.width / 2 - viewport.offsetX) / viewport.zoom;
+      const cy = (stageSizeRef.current.height / 2 - viewport.offsetY) / viewport.zoom;
+      const id = nextNodeId('line');
+      const lineNode = createStandaloneLineNode(
+        id,
+        { x: cx - 80, y: cy },
+        { x: cx + 80, y: cy },
+        preset
+      );
+      dispatch(createAddConnectorCommand(lineNode));
+      setSelection([id]);
+    },
+    [viewport, dispatch, setSelection]
+  );
+
+  const centerFitPageInViewport = useCallback(
+    (page: Page | undefined, stageW: number, stageH: number) => {
+      if (!page || stageW < 100 || stageH < 100) return;
+      const fitted = fitRectToViewport(
+        { x: 0, y: 0, w: page.size.width, h: page.size.height },
+        stageW,
+        stageH,
+        40
+      );
+      const zoom = Math.min(1, fitted.zoom);
+      setViewport({
+        zoom,
+        offsetX: (stageW - page.size.width * zoom) / 2,
+        offsetY: (stageH - page.size.height * zoom) / 2,
+      });
+    },
+    [setViewport]
+  );
+
+  const handleViewportContainerSize = useCallback(
+    (sz: { width: number; height: number }) => {
+      stageSizeRef.current = sz;
+      if (!hasInitialFittedRef.current && sz.width > 100 && sz.height > 100 && activePage) {
+        hasInitialFittedRef.current = true;
+        lastFittedDocIdRef.current = doc.id;
+        centerFitPageInViewport(activePage, sz.width, sz.height);
+      }
+    },
+    [activePage, doc.id, centerFitPageInViewport]
+  );
+
+  // Re-center & fit page cleanly whenever a different document is opened/created
+  useEffect(() => {
+    if (!hasInitialFittedRef.current || !activePage) return;
+    if (lastFittedDocIdRef.current === doc.id) return;
+    lastFittedDocIdRef.current = doc.id;
+    centerFitPageInViewport(
+      activePage,
+      stageSizeRef.current.width,
+      stageSizeRef.current.height
+    );
+  }, [doc.id, activePage, centerFitPageInViewport]);
+
+  const handleAddPage = useCallback(() => {
+    const newPageNum = doc.pages.length + 1;
+    dispatch(createAddPageCommand(nextNodeId('page'), `Halaman ${newPageNum}`));
+    clearSelection();
+    if (activePage) {
+      centerFitPageInViewport(
+        activePage,
+        stageSizeRef.current.width,
+        stageSizeRef.current.height
+      );
+    }
+    showToast(`Halaman ${newPageNum} ditambahkan`);
+  }, [doc.pages.length, dispatch, clearSelection, activePage, centerFitPageInViewport, showToast]);
+
   const handleCopy = useCallback(() => {
     if (selectedIds.length === 0) return;
     const nodes = selectedIds
@@ -663,10 +749,22 @@ export const EditorShell: React.FC = () => {
 
   const handleSaveCustomShape = useCallback(
     (
-      record: CustomShapeRecord,
+      recordInput: CustomShapeRecord,
       targetScope: CustomShapeSaveTarget,
       insertOnCanvas: boolean
     ) => {
+      // Safety net: when creating a new shape (not editing), guarantee its ID never collides with existing shapes
+      const existingIds = [
+        ...(doc.customShapes ?? []).map((s) => s.id),
+        ...globalCustomShapes.map((s) => s.id),
+      ];
+      const record: CustomShapeRecord =
+        !editingCustomShape && existingIds.includes(recordInput.id)
+          ? {
+              ...recordInput,
+              id: createUniqueCustomShapeId(recordInput.name, existingIds),
+            }
+          : recordInput;
       let nextGlobal = globalCustomShapes;
       const inProject = targetScope === 'project' || targetScope === 'both';
       const inApp = targetScope === 'app' || targetScope === 'both';
@@ -1122,15 +1220,28 @@ export const EditorShell: React.FC = () => {
         id: 'act-addpage',
         group: 'action',
         label: 'Add New Page',
-        onSelect: () => {
-          dispatch(createAddPageCommand(nextNodeId('page')));
-          clearSelection();
-        },
+        shortcut: 'Ctrl+N',
+        onSelect: handleAddPage,
+      },
+      {
+        id: 'act-insert-line',
+        group: 'action',
+        label: 'Insert Line (Tool L)',
+        shortcut: 'L',
+        onSelect: () => setActiveTool('line'),
       },
       { id: 'act-theme', group: 'action', label: 'Cycle UI Theme (Light/Dark/System)', onSelect: cycleTheme },
       { id: 'act-minimap', group: 'action', label: 'Toggle Minimap', onSelect: () => setShowMinimap(!showMinimap) },
       { id: 'act-powertools', group: 'action', label: 'Power Tools (Mermaid / PlantUML / .drawio / SQL / CSV)', onSelect: () => setPowerToolsOpen(true) },
-      { id: 'act-custom-shape', group: 'action', label: 'Custom Shape & Port Editor', onSelect: () => setCustomShapeOpen(true) },
+      {
+        id: 'act-custom-shape',
+        group: 'action',
+        label: 'Custom Shape & Port Editor',
+        onSelect: () => {
+          setEditingCustomShape(null);
+          setCustomShapeOpen(true);
+        },
+      },
       { id: 'act-layout-tb', group: 'action', label: 'Auto-Layout: Hierarchical (Top-Down)', onSelect: () => handleAutoLayout('hierarchical-tb') },
       { id: 'act-layout-lr', group: 'action', label: 'Auto-Layout: Hierarchical (Left-Right)', onSelect: () => handleAutoLayout('hierarchical-lr') },
       { id: 'act-layout-tree', group: 'action', label: 'Auto-Layout: Tree', onSelect: () => handleAutoLayout('tree') },
@@ -1191,6 +1302,11 @@ export const EditorShell: React.FC = () => {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
+      if (mod && key === 'n' && !e.shiftKey) {
+        e.preventDefault();
+        handleAddPage();
+        return;
+      }
       if (mod && key === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
@@ -1353,6 +1469,10 @@ export const EditorShell: React.FC = () => {
         setActiveTool('connector');
         return;
       }
+      if (key === 'l' && !mod) {
+        setActiveTool('line');
+        return;
+      }
       if (key === 't' && !mod) {
         setActiveTool('text');
         return;
@@ -1419,6 +1539,7 @@ export const EditorShell: React.FC = () => {
     customShapeOpen,
     handleSaveFfd,
     handleTriggerOpenFile,
+    handleAddPage,
     setActiveTool,
     clearSelection,
   ]);
@@ -1831,6 +1952,18 @@ export const EditorShell: React.FC = () => {
           </button>
           <button
             type="button"
+            title={t('toolbar.line')}
+            onClick={() => setActiveTool('line')}
+            className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors ${
+              activeTool === 'line'
+                ? 'bg-panel text-primary shadow-sm'
+                : 'text-muted hover:text-ink'
+            }`}
+          >
+            <Minus className="h-3.5 w-3.5 -rotate-45" />
+          </button>
+          <button
+            type="button"
             title={t('toolbar.text')}
             onClick={() => setActiveTool('text')}
             className={`flex h-6 w-7 items-center justify-center rounded-[5px] transition-colors ${
@@ -2187,6 +2320,7 @@ export const EditorShell: React.FC = () => {
                 diagramMode={doc.diagramMode}
                 onInsertAtCenter={handleInsertShapeAtCenter}
                 onInsertContainerAtCenter={handleInsertContainerAtCenter}
+                onInsertLineAtCenter={handleInsertLineAtCenter}
                 onOpenCustomShapeEditor={() => {
                   setEditingCustomShape(null);
                   setCustomShapeOpen(true);
@@ -2232,9 +2366,7 @@ export const EditorShell: React.FC = () => {
           <CanvasWorkspace
             isDark={isDark}
             onTelemetry={setTelemetry}
-            onViewportContainerSize={(sz) => {
-              stageSizeRef.current = sz;
-            }}
+            onViewportContainerSize={handleViewportContainerSize}
             onCopy={handleCopy}
             onPaste={handlePaste}
             onDuplicate={handleDuplicate}
@@ -2396,12 +2528,9 @@ export const EditorShell: React.FC = () => {
           })}
           <button
             type="button"
-            onClick={() => {
-              dispatch(createAddPageCommand(nextNodeId('page')));
-              clearSelection();
-            }}
+            onClick={handleAddPage}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control hover:bg-app hover:text-primary"
-            title="Tambah halaman baru"
+            title="Tambah halaman baru (Ctrl+N)"
             aria-label="Add Page"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -2588,6 +2717,14 @@ export const EditorShell: React.FC = () => {
             open={customShapeOpen}
             editingRecord={editingCustomShape?.record ?? null}
             editingScope={editingCustomShape?.scope ?? 'project'}
+            existingShapeIds={[
+              ...(doc.customShapes ?? []).map((s) => s.id),
+              ...globalCustomShapes.map((s) => s.id),
+            ]}
+            existingShapeNames={[
+              ...(doc.customShapes ?? []).map((s) => s.name),
+              ...globalCustomShapes.map((s) => s.name),
+            ]}
             onClose={() => {
               setCustomShapeOpen(false);
               setEditingCustomShape(null);
