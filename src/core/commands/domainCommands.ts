@@ -21,6 +21,10 @@ import {
   type SequenceMessageData,
   type SequenceMessageKind,
 } from '@/engine/domains/umlSequence';
+import {
+  getSwimlaneData,
+  syncSwimlaneLanesToContainerSize,
+} from '@/engine/domains/swimlane';
 
 export function createAddContainerCommand(
   container: ContainerNode
@@ -113,6 +117,19 @@ export function createUpdateContainerCommand(
           }
           if (patch.data !== undefined) {
             node.data = { ...(node.data ?? {}), ...patch.data };
+          }
+          // Keep Swimlane lane sizes synchronized whenever container W/H is resized
+          if (
+            node.containerType === 'swimlane' &&
+            (patch.w !== undefined || patch.h !== undefined)
+          ) {
+            const swData = getSwimlaneData(node);
+            if (swData && swData.lanes.length > 0) {
+              const synced = syncSwimlaneLanesToContainerSize(swData, node.w, node.h);
+              node.w = synced.w;
+              node.h = synced.h;
+              node.data = synced.data as unknown as Record<string, unknown>;
+            }
           }
           return;
         }

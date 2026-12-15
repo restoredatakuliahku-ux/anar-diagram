@@ -16,9 +16,11 @@ import {
   createUpdateUmlClassCommand,
 } from '@/core/commands/domainCommands';
 import {
+  createDeleteSwimlaneLaneCommand,
+  createInsertSwimlaneLaneCommand,
+  createReorderSwimlaneLanesCommand,
   createUpdateSwimlaneCommand,
   getSwimlaneData,
-  SWIMLANE_TINTS,
 } from '@/engine/domains/swimlane';
 import { useDocumentStore } from '@/core/store/useDocumentStore';
 import {
@@ -538,6 +540,56 @@ export const ContainerInspector: React.FC<{ container: ContainerNode }> = ({
 }) => {
   const dispatch = useDocumentStore((s) => s.dispatch);
   const swimlane = getSwimlaneData(container);
+  const [draggingLaneIdx, setDraggingLaneIdx] = useState<number | null>(null);
+  const [dropLaneIdx, setDropLaneIdx] = useState<number | null>(null);
+  const laneListRef = useRef<HTMLDivElement | null>(null);
+
+  const startLanePointerDrag = (
+    fromIdx: number,
+    e: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    if (e.button !== 0 || !swimlane || swimlane.lanes.length < 2) return;
+    e.preventDefault();
+    setDraggingLaneIdx(fromIdx);
+    setDropLaneIdx(fromIdx);
+    let latestTarget = fromIdx;
+
+    const onMove = (ev: PointerEvent) => {
+      const listEl = laneListRef.current;
+      if (!listEl) return;
+      const rows = Array.from(
+        listEl.querySelectorAll<HTMLElement>('[data-swimlane-idx]')
+      );
+      let nextIdx = latestTarget;
+      for (const row of rows) {
+        const rect = row.getBoundingClientRect();
+        const idx = Number(row.dataset.swimlaneIdx);
+        if (Number.isNaN(idx)) continue;
+        if (ev.clientY <= rect.top + rect.height / 2) {
+          nextIdx = idx;
+          break;
+        }
+        nextIdx = idx;
+      }
+      latestTarget = nextIdx;
+      setDropLaneIdx(nextIdx);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setDraggingLaneIdx(null);
+      setDropLaneIdx(null);
+      if (latestTarget !== fromIdx) {
+        dispatch(createReorderSwimlaneLanesCommand(container.id, fromIdx, latestTarget));
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   return (
     <div className="space-y-3 text-xs">
@@ -560,7 +612,7 @@ export const ContainerInspector: React.FC<{ container: ContainerNode }> = ({
       </label>
 
       {swimlane && (
-        <div className="space-y-2 border-t border-border pt-2">
+        <div ref={laneListRef} className="space-y-2 border-t border-border pt-2">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-muted">
               Swimlane ({swimlane.lanes.length} lane)
@@ -581,63 +633,142 @@ export const ContainerInspector: React.FC<{ container: ContainerNode }> = ({
               <option value="vertical">Vertikal</option>
             </select>
           </div>
-          {swimlane.lanes.map((lane, idx) => (
-            <div key={lane.id} className="flex items-center gap-1">
-              <input
-                type="text"
-                value={lane.title}
-                onChange={(e) => {
-                  const lanes = [...swimlane.lanes];
-                  lanes[idx] = { ...lanes[idx], title: e.target.value };
-                  dispatch(createUpdateSwimlaneCommand(container.id, { ...swimlane, lanes }));
-                }}
-                className="h-6 min-w-0 flex-1 rounded border border-border bg-app px-1.5 text-[11px]"
-              />
-              <BufferedNumberInput
-                min={64}
-                step={10}
-                value={lane.size}
-                onChange={(size) => {
-                  const lanes = [...swimlane.lanes];
-                  lanes[idx] = { ...lanes[idx], size };
-                  dispatch(createUpdateSwimlaneCommand(container.id, { ...swimlane, lanes }));
-                }}
-                className="h-6 w-14 rounded border border-border bg-app px-1 font-mono text-[11px]"
-              />
-              {swimlane.lanes.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    dispatch(
-                      createUpdateSwimlaneCommand(container.id, {
-                        ...swimlane,
-                        lanes: swimlane.lanes.filter((_, i) => i !== idx),
-                      })
-                    )
-                  }
-                  className="rounded p-0.5 text-danger hover:bg-primary-soft"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-          ))}
+          <div className="text-[10px] text-muted">
+            Drag ikon ⋮⋮ atau klik ↑/↓ untuk urutkan · Klik kanan di kanvas untuk tambah cepat
+          </div>
+          {swimlane.lanes.map((lane, idx) => {
+            const isDragging = draggingLaneIdx === idx;
+            const isDropTarget =
+              dropLaneIdx === idx && draggingLaneIdx !== null && draggingLaneIdx !== idx;
+            const isHoriz = swimlane.orientation === 'horizontal';
+            return (
+              <div
+                key={lane.id}
+                data-swimlane-idx={idx}
+                className={`space-y-1 rounded-control border p-1 transition-all ${
+                  isDragging
+                    ? 'border-primary bg-primary-soft/50 opacity-75'
+                    : isDropTarget
+                      ? 'border-primary ring-1 ring-primary/50'
+                      : 'border-border/70 bg-app/30'
+                }`}
+              >
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => startLanePointerDrag(idx, e)}
+                    title="Drag untuk mengubah urutan lane"
+                    aria-label="Drag to reorder lane"
+                    className="flex h-6 w-5 shrink-0 cursor-grab items-center justify-center rounded text-muted hover:bg-primary-soft hover:text-primary active:cursor-grabbing"
+                  >
+                    <GripVertical className="h-3.5 w-3.5" />
+                  </button>
+                  <input
+                    type="text"
+                    value={lane.title}
+                    onChange={(e) => {
+                      const lanes = [...swimlane.lanes];
+                      lanes[idx] = { ...lanes[idx], title: e.target.value };
+                      dispatch(
+                        createUpdateSwimlaneCommand(container.id, { ...swimlane, lanes })
+                      );
+                    }}
+                    className="h-6 min-w-0 flex-1 rounded border border-border bg-app px-1.5 text-[11px]"
+                  />
+                  <BufferedNumberInput
+                    min={isHoriz ? 64 : 80}
+                    step={10}
+                    value={lane.size}
+                    onChange={(size) => {
+                      const lanes = [...swimlane.lanes];
+                      lanes[idx] = { ...lanes[idx], size };
+                      dispatch(
+                        createUpdateSwimlaneCommand(container.id, { ...swimlane, lanes })
+                      );
+                    }}
+                    className="h-6 w-16 shrink-0 rounded border border-border bg-app px-1.5 font-mono text-[11px]"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-1 pl-5">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch(
+                          createInsertSwimlaneLaneCommand(container.id, idx, 'before')
+                        )
+                      }
+                      title={isHoriz ? 'Tambah lane di atas' : 'Tambah lane di kiri'}
+                      className="rounded border border-border bg-panel px-1.5 py-0.5 text-[10px] text-muted hover:border-primary hover:text-primary"
+                    >
+                      + Sebelum
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        dispatch(
+                          createInsertSwimlaneLaneCommand(container.id, idx, 'after')
+                        )
+                      }
+                      title={isHoriz ? 'Tambah lane di bawah' : 'Tambah lane di kanan'}
+                      className="rounded border border-border bg-panel px-1.5 py-0.5 text-[10px] text-muted hover:border-primary hover:text-primary"
+                    >
+                      + Sesudah
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() =>
+                        dispatch(
+                          createReorderSwimlaneLanesCommand(container.id, idx, idx - 1)
+                        )
+                      }
+                      title={isHoriz ? 'Geser ke atas' : 'Geser ke kiri'}
+                      className="rounded p-0.5 hover:bg-primary-soft disabled:opacity-30"
+                    >
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === swimlane.lanes.length - 1}
+                      onClick={() =>
+                        dispatch(
+                          createReorderSwimlaneLanesCommand(container.id, idx, idx + 1)
+                        )
+                      }
+                      title={isHoriz ? 'Geser ke bawah' : 'Geser ke kanan'}
+                      className="rounded p-0.5 hover:bg-primary-soft disabled:opacity-30"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
+                    {swimlane.lanes.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          dispatch(createDeleteSwimlaneLaneCommand(container.id, idx))
+                        }
+                        title="Hapus lane"
+                        className="rounded p-0.5 text-danger hover:bg-primary-soft"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
           <button
             type="button"
             onClick={() =>
               dispatch(
-                createUpdateSwimlaneCommand(container.id, {
-                  ...swimlane,
-                  lanes: [
-                    ...swimlane.lanes,
-                    {
-                      id: `lane-${Date.now().toString(36)}`,
-                      title: `Lane ${swimlane.lanes.length + 1}`,
-                      size: 120,
-                      tint: SWIMLANE_TINTS[swimlane.lanes.length % SWIMLANE_TINTS.length],
-                    },
-                  ],
-                })
+                createInsertSwimlaneLaneCommand(
+                  container.id,
+                  Math.max(0, swimlane.lanes.length - 1),
+                  'after'
+                )
               )
             }
             className="flex h-7 w-full items-center justify-center gap-1 rounded-control border border-dashed border-border hover:border-primary hover:bg-primary-soft"

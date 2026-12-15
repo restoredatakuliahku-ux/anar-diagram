@@ -976,6 +976,95 @@ export const SHAPE_DEFINITIONS: ShapeDefinition[] = [
       };
     },
   },
+  {
+    type: 'cctv',
+    category: 'network',
+    labelId: 'Camera CCTV',
+    labelEn: 'CCTV Camera',
+    defaultW: 112,
+    defaultH: 76,
+    defaultText: 'CCTV',
+    defaultStyle: { ...NETWORK_STYLE, fill: '#F0F9FF', stroke: '#0284C7', cornerRadius: 6 },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h) => {
+      const hw = w / 2;
+      const hh = h / 2;
+      // Clean surveillance camera body + angled visor + lens + wall mounting arm
+      return {
+        outline: polygonPath([
+          [-hw * 0.72, -hh * 0.58],
+          [hw * 0.68, -hh * 0.58],
+          [hw * 0.88, -hh * 0.14],
+          [hw * 0.52, hh * 0.24],
+          [-hw * 0.72, hh * 0.24],
+        ]),
+        details: [
+          // Protruding camera lens ring
+          `M ${(hw * 0.52).toFixed(2)} ${(-hh * 0.36).toFixed(2)} L ${(hw * 0.86).toFixed(2)} ${(-hh * 0.14).toFixed(2)} L ${(hw * 0.62).toFixed(2)} ${(hh * 0.12).toFixed(2)}`,
+          // Mounting arm & wall bracket plate
+          `M ${(-hw * 0.22).toFixed(2)} ${(hh * 0.24).toFixed(2)} L ${(-hw * 0.42).toFixed(2)} ${(hh * 0.76).toFixed(2)} H ${(-hw * 0.86).toFixed(2)}`,
+          `M ${(-hw * 0.86).toFixed(2)} ${(hh * 0.42).toFixed(2)} V ${(hh * 0.94).toFixed(2)}`,
+          // Status LED dot
+          `M ${(-hw * 0.5).toFixed(2)} ${(-hh * 0.32).toFixed(2)} H ${(-hw * 0.34).toFixed(2)}`,
+        ],
+      };
+    },
+  },
+  {
+    type: 'pabx',
+    category: 'network',
+    labelId: 'PABX',
+    labelEn: 'PABX / PBX',
+    defaultW: 120,
+    defaultH: 78,
+    defaultText: 'PABX',
+    defaultStyle: { ...NETWORK_STYLE, fill: '#EEF2FF', stroke: '#4F46E5', cornerRadius: 6 },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h, r) => {
+      const hw = w / 2;
+      const hh = h / 2;
+      return {
+        outline: roundedRectPath(w, h * 0.76, r ?? 6),
+        details: [
+          // Telephone handset silhouette resting across top of PBX box
+          `M ${(-hw * 0.56).toFixed(2)} ${(-hh * 0.38).toFixed(2)} Q 0 ${(-hh * 0.96).toFixed(2)} ${(hw * 0.56).toFixed(2)} ${(-hh * 0.38).toFixed(2)}`,
+          `M ${(-hw * 0.64).toFixed(2)} ${(-hh * 0.38).toFixed(2)} H ${(-hw * 0.34).toFixed(2)}`,
+          `M ${(hw * 0.34).toFixed(2)} ${(-hh * 0.38).toFixed(2)} H ${(hw * 0.64).toFixed(2)}`,
+          // Telecom trunk & extension port indicators along bottom bar
+          `M ${(-hw * 0.72).toFixed(2)} ${(hh * 0.14).toFixed(2)} H ${(hw * 0.72).toFixed(2)}`,
+          `M ${(-hw * 0.52).toFixed(2)} ${(hh * 0.32).toFixed(2)} H ${(-hw * 0.36).toFixed(2)} M ${(-hw * 0.18).toFixed(2)} ${(hh * 0.32).toFixed(2)} H ${(-hw * 0.02).toFixed(2)} M ${(hw * 0.16).toFixed(2)} ${(hh * 0.32).toFixed(2)} H ${(hw * 0.32).toFixed(2)} M ${(hw * 0.48).toFixed(2)} ${(hh * 0.32).toFixed(2)} H ${(hw * 0.64).toFixed(2)}`,
+        ],
+      };
+    },
+  },
+  {
+    type: 'machine',
+    category: 'network',
+    labelId: 'Machine',
+    labelEn: 'Machine',
+    defaultW: 112,
+    defaultH: 84,
+    defaultText: 'Machine',
+    defaultStyle: { ...NETWORK_STYLE, fill: '#FEF3C7', stroke: '#D97706', cornerRadius: 6 },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h, r) => {
+      const hw = w / 2;
+      const hh = h / 2;
+      const gR = Math.min(w, h) * 0.16;
+      const gCy = -hh * 0.16;
+      return {
+        outline: roundedRectPath(w, h * 0.84, r ?? 6),
+        details: [
+          // Top control header bar & bottom feet
+          `M ${(-hw + 4).toFixed(2)} ${(hh * 0.24).toFixed(2)} H ${(hw - 4).toFixed(2)}`,
+          `M ${(-hw * 0.58).toFixed(2)} ${(hh * 0.42).toFixed(2)} V ${(hh * 0.62).toFixed(2)} M ${(hw * 0.58).toFixed(2)} ${(hh * 0.42).toFixed(2)} V ${(hh * 0.62).toFixed(2)}`,
+          // Gear / cog emblem inside machine body
+          `M ${(-gR).toFixed(2)} ${gCy.toFixed(2)} A ${gR.toFixed(2)} ${gR.toFixed(2)} 0 1 0 ${gR.toFixed(2)} ${gCy.toFixed(2)} A ${gR.toFixed(2)} ${gR.toFixed(2)} 0 1 0 ${(-gR).toFixed(2)} ${gCy.toFixed(2)}`,
+          `M 0 ${(gCy - gR * 1.45).toFixed(2)} V ${(gCy - gR * 0.85).toFixed(2)} M 0 ${(gCy + gR * 0.85).toFixed(2)} V ${(gCy + gR * 1.45).toFixed(2)} M ${(-gR * 1.45).toFixed(2)} ${gCy.toFixed(2)} H ${(-gR * 0.85).toFixed(2)} M ${(gR * 0.85).toFixed(2)} ${gCy.toFixed(2)} H ${(gR * 1.45).toFixed(2)}`,
+        ],
+      };
+    },
+  },
 
   // ==================== BPMN 2.0 (v1.1) ====================
   {

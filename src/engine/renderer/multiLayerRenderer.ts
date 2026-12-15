@@ -47,7 +47,10 @@ import {
   isSequenceLifeline,
   LIFELINE_HEAD_HEIGHT,
 } from '@/engine/domains/umlSequence';
-import { getSwimlaneData } from '@/engine/domains/swimlane';
+import {
+  getSwimlaneData,
+  resolveRenderedSwimlaneSizes,
+} from '@/engine/domains/swimlane';
 import { layoutWrappedText, normalizeFontFamily } from '@/engine/text/textLayout';
 import { deriveGradientEndColor } from '@/engine/styling/stylePresets';
 import {
@@ -341,6 +344,7 @@ function drawContainerNode(
       ctx.strokeRect(c.x, c.y, c.w, c.h);
 
       const titleBarH = 28;
+      const laneSizes = resolveRenderedSwimlaneSizes(c, swData);
       if (swData.orientation === 'horizontal') {
         // Top title bar
         ctx.fillStyle = `${stroke}1A`;
@@ -355,8 +359,9 @@ function drawContainerNode(
         }
 
         let curY = c.y + titleBarH;
-        for (const lane of swData.lanes) {
-          const lh = Math.max(64, lane.size);
+        for (let i = 0; i < swData.lanes.length; i++) {
+          const lane = swData.lanes[i];
+          const lh = laneSizes[i] ?? Math.max(64, lane.size);
           ctx.fillStyle = lane.tint ?? 'rgba(79,70,229,0.03)';
           ctx.fillRect(c.x, curY, c.w, lh);
           ctx.fillStyle = `${stroke}10`;
@@ -379,22 +384,44 @@ function drawContainerNode(
           curY += lh;
         }
       } else {
+        const hasTitle = Boolean(c.title && c.title.trim());
+        const topOffset = hasTitle ? titleBarH : 0;
+        if (hasTitle) {
+          ctx.fillStyle = `${stroke}1A`;
+          ctx.fillRect(c.x, c.y, c.w, titleBarH);
+          ctx.strokeRect(c.x, c.y, c.w, titleBarH);
+          if (drawText) {
+            ctx.fillStyle = '#1B1F27';
+            ctx.font = '700 12px Inter, system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(c.title!, c.x + c.w / 2, c.y + titleBarH / 2, c.w - 16);
+          }
+        }
+
+        const bodyH = Math.max(60, c.h - topOffset);
         let curX = c.x;
-        for (const lane of swData.lanes) {
-          const lw = Math.max(80, lane.size);
+        for (let i = 0; i < swData.lanes.length; i++) {
+          const lane = swData.lanes[i];
+          const lw = laneSizes[i] ?? Math.max(80, lane.size);
           ctx.fillStyle = lane.tint ?? 'rgba(79,70,229,0.03)';
-          ctx.fillRect(curX, c.y, lw, c.h);
+          ctx.fillRect(curX, c.y + topOffset, lw, bodyH);
           ctx.fillStyle = `${stroke}14`;
-          ctx.fillRect(curX, c.y, lw, swData.headerSize);
+          ctx.fillRect(curX, c.y + topOffset, lw, swData.headerSize);
           ctx.strokeStyle = stroke;
-          ctx.strokeRect(curX, c.y, lw, swData.headerSize);
-          ctx.strokeRect(curX, c.y, lw, c.h);
+          ctx.strokeRect(curX, c.y + topOffset, lw, swData.headerSize);
+          ctx.strokeRect(curX, c.y + topOffset, lw, bodyH);
           if (drawText) {
             ctx.fillStyle = '#1B1F27';
             ctx.font = '600 12px Inter, system-ui, sans-serif';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(lane.title, curX + lw / 2, c.y + swData.headerSize / 2, lw - 12);
+            ctx.fillText(
+              lane.title,
+              curX + lw / 2,
+              c.y + topOffset + swData.headerSize / 2,
+              lw - 12
+            );
           }
           curX += lw;
         }

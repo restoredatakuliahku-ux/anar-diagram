@@ -78,6 +78,8 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
           format,
           scale,
           transparentBg: format === 'png' ? transparentBg : false,
+          area: area === 'selection' && selectedIds.length > 0 ? 'selection' : 'page',
+          selectedIds,
         });
         const buf = new Uint8Array(await blob.arrayBuffer());
         downloadBytes(
@@ -88,6 +90,8 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
       } else if (format === 'pdf') {
         const pdfBytes = await exportDocumentToVectorPdf(doc, {
           scope: area === 'all' ? 'all' : 'active',
+          area: area === 'selection' && selectedIds.length > 0 ? 'selection' : 'page',
+          selectedIds,
         });
         downloadBytes(pdfBytes, `${baseName}.pdf`, 'application/pdf');
       } else if (format === 'json') {

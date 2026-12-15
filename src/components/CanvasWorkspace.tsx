@@ -111,6 +111,13 @@ import {
   getDiagramModeConfig,
 } from '@/engine/shapes/shapeRegistry';
 import { isSequenceLifeline } from '@/engine/domains/umlSequence';
+import {
+  createDeleteSwimlaneLaneCommand,
+  createInsertSwimlaneLaneCommand,
+  createReorderSwimlaneLanesCommand,
+  getSwimlaneData,
+  hitTestSwimlaneLane,
+} from '@/engine/domains/swimlane';
 import { useRoutingWorker } from '@/engine/router/useRoutingWorker';
 import {
   renderContentLayer,
@@ -1080,11 +1087,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         const hitConn = hitTestTopConnector(world);
         if (hitConn && !selectedIds.includes(hitConn.id)) {
           selectOnly(hitConn.id);
+        } else if (!hitConn) {
+          const hitCont = findEnclosingContainer(scene.containers, world);
+          if (hitCont && hitCont.containerType === 'swimlane' && !selectedIds.includes(hitCont.id)) {
+            selectOnly(hitCont.id);
+          }
         }
       }
       setContextMenu({ screenX, screenY, world });
     },
-    [viewport, hitTestTopShape, hitTestTopConnector, selectedIds, selectOnly, setContextMenu]
+    [
+      viewport,
+      hitTestTopShape,
+      hitTestTopConnector,
+      scene.containers,
+      selectedIds,
+      selectOnly,
+      setContextMenu,
+    ]
   );
 
   const handlePointerDown = useCallback(
@@ -1706,17 +1726,19 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         }
       }
 
-      // 6c. Check container hit (header or border click selects & moves container with children)
+      // 6c. Check container hit (header, swimlane lane-header column, or border click selects & moves container with children)
       const hitContainer = findEnclosingContainer(scene.containers, world);
       if (hitContainer) {
-        const nearTopHeader = world.y <= hitContainer.y + 30;
+        const nearTopHeader = world.y <= hitContainer.y + 34;
+        const nearSwimlaneLeftHeader =
+          hitContainer.containerType === 'swimlane' && world.x <= hitContainer.x + 36;
         const nearBorder =
           Math.abs(world.x - hitContainer.x) <= 10 ||
           Math.abs(world.x - (hitContainer.x + hitContainer.w)) <= 10 ||
           Math.abs(world.y - hitContainer.y) <= 10 ||
           Math.abs(world.y - (hitContainer.y + hitContainer.h)) <= 10;
 
-        if (nearTopHeader || nearBorder) {
+        if (nearTopHeader || nearSwimlaneLeftHeader || nearBorder) {
           selectOnly(hitContainer.id);
           if (!hitContainer.locked) {
             dragRef.current = {
@@ -2859,28 +2881,160 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
               );
             })()}
 
-          {/* Context Menu on right-click (PRD 5.3) */}
-          {contextMenu && (
-            <div
-              style={{
-                left: clamp(contextMenu.screenX, 8, Math.max(8, size.width - 190)),
-                top: clamp(contextMenu.screenY, 8, Math.max(8, size.height - 260)),
-              }}
-              className="pointer-events-auto absolute z-30 w-44 rounded-card border border-border bg-panel p-1 text-xs shadow-dialog"
-            >
-              {selectedIds.length === 1 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    openInlineEditor(selectedIds[0]);
-                    setContextMenu(null);
+          {/* Context Menu on right-click (PRD 5.3 + Swimlane Lane Quick Actions) */}
+          {contextMenu &&
+            (() => {
+              const ctxCont = findEnclosingContainer(scene.containers, contextMenu.world);
+              const swimCont =
+                ctxCont && ctxCont.containerType === 'swimlane' && !ctxCont.locked
+                  ? ctxCont
+                  : null;
+              const swimData = swimCont ? getSwimlaneData(swimCont) : null;
+              const hitLane =
+                swimCont && swimData
+                  ? hitTestSwimlaneLane(swimCont, contextMenu.world)
+                  : null;
+              const isHoriz = hitLane?.orientation === 'horizontal';
+
+              return (
+                <div
+                  style={{
+                    left: clamp(contextMenu.screenX, 8, Math.max(8, size.width - 236)),
+                    top: clamp(
+                      contextMenu.screenY,
+                      8,
+                      Math.max(8, size.height - (hitLane ? 380 : 260))
+                    ),
                   }}
-                  className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left hover:bg-primary-soft"
+                  className="pointer-events-auto absolute z-30 w-max min-w-[208px] rounded-card border border-border bg-panel p-1 text-xs shadow-dialog"
                 >
-                  <span>Edit Text</span>
-                  <span className="font-mono text-[10px] text-muted">DblClick</span>
-                </button>
-              )}
+                  {swimCont && swimData && hitLane && (
+                    <>
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-primary">
+                        Lane: {hitLane.lane.title}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          dispatch(
+                            createInsertSwimlaneLaneCommand(
+                              swimCont.id,
+                              hitLane.laneIndex,
+                              'before'
+                            )
+                          );
+                          showToast(
+                            isHoriz
+                              ? 'Lane ditambahkan di atas'
+                              : 'Lane ditambahkan di kiri'
+                          );
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-4 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-primary-soft"
+                      >
+                        <span>
+                          {isHoriz
+                            ? 'Tambah Lane Sebelumnya (Atas)'
+                            : 'Tambah Lane Sebelumnya (Kiri)'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          dispatch(
+                            createInsertSwimlaneLaneCommand(
+                              swimCont.id,
+                              hitLane.laneIndex,
+                              'after'
+                            )
+                          );
+                          showToast(
+                            isHoriz
+                              ? 'Lane ditambahkan di bawah'
+                              : 'Lane ditambahkan di kanan'
+                          );
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-4 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-primary-soft"
+                      >
+                        <span>
+                          {isHoriz
+                            ? 'Tambah Lane Sesudahnya (Bawah)'
+                            : 'Tambah Lane Sesudahnya (Kanan)'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={hitLane.laneIndex === 0}
+                        onClick={() => {
+                          dispatch(
+                            createReorderSwimlaneLanesCommand(
+                              swimCont.id,
+                              hitLane.laneIndex,
+                              hitLane.laneIndex - 1
+                            )
+                          );
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-4 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-primary-soft disabled:opacity-40"
+                      >
+                        <span>
+                          {isHoriz ? 'Geser Lane ke Atas' : 'Geser Lane ke Kiri'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={hitLane.laneIndex >= swimData.lanes.length - 1}
+                        onClick={() => {
+                          dispatch(
+                            createReorderSwimlaneLanesCommand(
+                              swimCont.id,
+                              hitLane.laneIndex,
+                              hitLane.laneIndex + 1
+                            )
+                          );
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-4 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-primary-soft disabled:opacity-40"
+                      >
+                        <span>
+                          {isHoriz ? 'Geser Lane ke Bawah' : 'Geser Lane ke Kanan'}
+                        </span>
+                      </button>
+                      {swimData.lanes.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            dispatch(
+                              createDeleteSwimlaneLaneCommand(
+                                swimCont.id,
+                                hitLane.laneIndex
+                              )
+                            );
+                            showToast(`Lane "${hitLane.lane.title}" dihapus`);
+                            setContextMenu(null);
+                          }}
+                          className="flex w-full items-center justify-between gap-4 whitespace-nowrap rounded px-2 py-1.5 text-left text-danger hover:bg-danger/10"
+                        >
+                          <span>Hapus Lane Ini</span>
+                        </button>
+                      )}
+                      <div className="my-1 h-px bg-border" />
+                    </>
+                  )}
+                  {selectedIds.length === 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        openInlineEditor(selectedIds[0]);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center justify-between gap-4 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-primary-soft"
+                    >
+                      <span>Edit Text</span>
+                      <span className="font-mono text-[10px] text-muted">DblClick</span>
+                    </button>
+                  )}
               {selectedIds.length === 1 &&
                 scene.shapeMap.get(selectedIds[0])?.pageLinkId && (
                   <button
@@ -3000,7 +3154,8 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
                 <span className="font-mono text-[10px]">Del</span>
               </button>
             </div>
-          )}
+              );
+            })()}
 
           {/* Minimap (PRD 4.2) */}
           {showMinimap && (

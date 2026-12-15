@@ -20,7 +20,10 @@ import {
 import { formatUmlMember, getUmlClassData } from '@/engine/domains/umlClass';
 import { getErdEntityData } from '@/engine/domains/erd';
 import { computeSequenceActivations, isSequenceLifeline, LIFELINE_HEAD_HEIGHT } from '@/engine/domains/umlSequence';
-import { getSwimlaneData } from '@/engine/domains/swimlane';
+import {
+  getSwimlaneData,
+  resolveRenderedSwimlaneSizes,
+} from '@/engine/domains/swimlane';
 import {
   isImageShape,
   resolveShapeImageDataUrl,
@@ -114,29 +117,41 @@ function renderContainerSvg(c: ContainerNode): string {
       const parts: string[] = [
         `<rect x="${c.x}" y="${c.y}" width="${c.w}" height="${c.h}" fill="#FFFFFF" stroke="${stroke}" stroke-width="${sw}"/>`,
       ];
+      const laneSizes = resolveRenderedSwimlaneSizes(c, swData);
       if (swData.orientation === 'horizontal') {
         parts.push(
-          `<rect x="${c.x}" y="${c.y}" width="${c.w}" height="28" fill="${stroke}1A" stroke="${stroke}" stroke-width="${sw}"/>`,
+          `<rect x="${c.x}" y="${c.y}" width="${c.w}" height="28" fill="${stroke}" fill-opacity="0.1" stroke="${stroke}" stroke-width="${sw}"/>`,
           `<text x="${c.x + c.w / 2}" y="${c.y + 18}" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="700" fill="#1B1F27">${escapeXml(c.title ?? 'Swimlane')}</text>`
         );
         let curY = c.y + 28;
-        for (const lane of swData.lanes) {
-          const lh = Math.max(64, lane.size);
+        for (let i = 0; i < swData.lanes.length; i++) {
+          const lane = swData.lanes[i];
+          const lh = laneSizes[i] ?? Math.max(64, lane.size);
           parts.push(
             `<rect x="${c.x}" y="${curY}" width="${c.w}" height="${lh}" fill="${lane.tint ?? 'none'}" stroke="${stroke}" stroke-width="${sw}"/>`,
-            `<rect x="${c.x}" y="${curY}" width="${swData.headerSize}" height="${lh}" fill="${stroke}10" stroke="${stroke}" stroke-width="${sw}"/>`,
-            `<text x="${c.x + swData.headerSize / 2}" y="${curY + lh / 2}" text-anchor="middle" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#1B1F27" transform="rotate(-90 ${c.x + swData.headerSize / 2} ${curY + lh / 2})">${escapeXml(lane.title)}</text>`
+            `<rect x="${c.x}" y="${curY}" width="${swData.headerSize}" height="${lh}" fill="${stroke}" fill-opacity="0.06" stroke="${stroke}" stroke-width="${sw}"/>`,
+            `<text x="${c.x + swData.headerSize / 2}" y="${curY + lh / 2}" text-anchor="middle" dominant-baseline="central" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#1B1F27" transform="rotate(-90 ${c.x + swData.headerSize / 2} ${curY + lh / 2})">${escapeXml(lane.title)}</text>`
           );
           curY += lh;
         }
       } else {
-        let curX = c.x;
-        for (const lane of swData.lanes) {
-          const lw = Math.max(80, lane.size);
+        const hasTitle = Boolean(c.title && c.title.trim());
+        const topOffset = hasTitle ? 28 : 0;
+        if (hasTitle) {
           parts.push(
-            `<rect x="${curX}" y="${c.y}" width="${lw}" height="${c.h}" fill="${lane.tint ?? 'none'}" stroke="${stroke}" stroke-width="${sw}"/>`,
-            `<rect x="${curX}" y="${c.y}" width="${lw}" height="${swData.headerSize}" fill="${stroke}14" stroke="${stroke}" stroke-width="${sw}"/>`,
-            `<text x="${curX + lw / 2}" y="${c.y + swData.headerSize / 2 + 4}" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#1B1F27">${escapeXml(lane.title)}</text>`
+            `<rect x="${c.x}" y="${c.y}" width="${c.w}" height="28" fill="${stroke}" fill-opacity="0.1" stroke="${stroke}" stroke-width="${sw}"/>`,
+            `<text x="${c.x + c.w / 2}" y="${c.y + 18}" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="700" fill="#1B1F27">${escapeXml(c.title!)}</text>`
+          );
+        }
+        const bodyH = Math.max(60, c.h - topOffset);
+        let curX = c.x;
+        for (let i = 0; i < swData.lanes.length; i++) {
+          const lane = swData.lanes[i];
+          const lw = laneSizes[i] ?? Math.max(80, lane.size);
+          parts.push(
+            `<rect x="${curX}" y="${c.y + topOffset}" width="${lw}" height="${bodyH}" fill="${lane.tint ?? 'none'}" stroke="${stroke}" stroke-width="${sw}"/>`,
+            `<rect x="${curX}" y="${c.y + topOffset}" width="${lw}" height="${swData.headerSize}" fill="${stroke}" fill-opacity="0.08" stroke="${stroke}" stroke-width="${sw}"/>`,
+            `<text x="${curX + lw / 2}" y="${c.y + topOffset + swData.headerSize / 2 + 4}" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#1B1F27">${escapeXml(lane.title)}</text>`
           );
           curX += lw;
         }
@@ -188,6 +203,33 @@ export function exportPageToSvg(
   const area = options.area ?? 'page';
   const selSet = new Set(options.selectedIds ?? []);
   const pad = options.padding ?? 24;
+
+  // When exporting Selection, auto-include children of selected containers & internal connectors
+  if (area === 'selection' && selSet.size > 0) {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const layer of page.layers) {
+        if (!layer.visible) continue;
+        for (const n of layer.nodes) {
+          if (n.hidden) continue;
+          if (n.parentId && selSet.has(n.parentId) && !selSet.has(n.id)) {
+            selSet.add(n.id);
+            changed = true;
+          }
+        }
+      }
+    }
+    for (const layer of page.layers) {
+      if (!layer.visible) continue;
+      for (const n of layer.nodes) {
+        if (n.hidden || n.kind !== 'connector' || selSet.has(n.id)) continue;
+        const fromIn = n.from.kind !== 'free' && selSet.has(n.from.shapeId);
+        const toIn = n.to.kind !== 'free' && selSet.has(n.to.shapeId);
+        if (fromIn && toIn) selSet.add(n.id);
+      }
+    }
+  }
 
   const shapes: ShapeNode[] = [];
   const connectors: ConnectorNode[] = [];
@@ -372,7 +414,7 @@ export function exportPageToSvg(
       const headerH = umlClass.stereotype === 'class' ? 36 : 48;
       const umlInner: string[] = [];
       umlInner.push(
-        `<rect x="${-hw}" y="${-hh}" width="${s.w}" height="${headerH}" fill="${stroke}18"/>`
+        `<rect x="${-hw}" y="${-hh}" width="${s.w}" height="${headerH}" fill="${stroke}" fill-opacity="0.1"/>`
       );
       umlInner.push(
         `<line x1="${-hw}" y1="${-hh + headerH}" x2="${hw}" y2="${-hh + headerH}" stroke="${stroke}" stroke-width="1"/>`
@@ -426,7 +468,7 @@ export function exportPageToSvg(
       const erdInner: string[] = [];
 
       erdInner.push(
-        `<rect x="${-hw}" y="${-hh}" width="${s.w}" height="${headerH}" fill="${erdStroke}20"/>`
+        `<rect x="${-hw}" y="${-hh}" width="${s.w}" height="${headerH}" fill="${erdStroke}" fill-opacity="0.12"/>`
       );
       erdInner.push(
         `<line x1="${-hw}" y1="${-hh + headerH}" x2="${hw}" y2="${-hh + headerH}" stroke="${erdStroke}" stroke-width="1"/>`

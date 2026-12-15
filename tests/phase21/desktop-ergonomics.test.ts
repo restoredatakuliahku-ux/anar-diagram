@@ -16,6 +16,7 @@ import {
   createGroupNodesCommand,
 } from '@/core/commands/nodeCommands';
 import { createUpdateConnectorsCommand } from '@/core/commands/connectorCommands';
+import { createUpdateContainerCommand } from '@/core/commands/domainCommands';
 import { createAddPageCommand } from '@/core/commands/pageLayerCommands';
 import {
   buildFlattenedScene,
@@ -36,9 +37,17 @@ import {
   getDiagramModeConfig,
   getShapesByCategory,
 } from '@/engine/shapes/shapeRegistry';
-import { getSwimlaneData } from '@/engine/domains/swimlane';
+import {
+  createDeleteSwimlaneLaneCommand,
+  createInsertSwimlaneLaneCommand,
+  createReorderSwimlaneLanesCommand,
+  getSwimlaneData,
+  hitTestSwimlaneLane,
+} from '@/engine/domains/swimlane';
 import { STARTER_TEMPLATES } from '@/engine/templates/templates';
 import { exportPageToSvg } from '@/engine/export/svgExporter';
+import { exportDocumentToVectorPdf } from '@/engine/export/rasterPdfExporter';
+import { buildPrintPagesPayload } from '@/engine/export/printEngine';
 
 const emptyHistory = (): HistoryState => ({
   past: [],
@@ -425,6 +434,135 @@ describe('Phase 21–24: Desktop Ergonomics, Group Feel, Object Align & Activity
       addFormats(ajv);
       const validate = ajv.compile(schemaJson);
       expect(validate(doc), JSON.stringify(validate.errors)).toBe(true);
+    });
+
+    it('supports Swimlane Add Before/After, Reorder & Delete while moving child shapes with their lanes', () => {
+      const doc = createBlankDocument('Swimlane Lane Ops');
+      const swim = createContainerNodeFromDefinition('swimlane-horizontal', 'sw-1', 460, 294);
+      swim.x = 100;
+      swim.y = 100;
+      // Horizontal lanes start at y=128: Lane 0 [128..248], Lane 1 [248..368], Lane 2 [368..488]
+      const s0 = makeShape('s0', 220, 160, 100, 50); // center y=185 -> Lane 0 (Pelanggan)
+      s0.parentId = 'sw-1';
+      const s1 = makeShape('s1', 220, 280, 100, 50); // center y=305 -> Lane 1 (Operasional)
+      s1.parentId = 'sw-1';
+      doc.pages[0].layers[0].nodes = [swim, s0, s1];
+
+      // Hit-test lane detection
+      const hit1 = hitTestSwimlaneLane(swim, { x: 300, y: 300 });
+      expect(hit1?.laneIndex).toBe(1);
+      expect(hit1?.lane.title).toBe('Operasional');
+
+      // 1. Insert Before Lane 1 -> pushes Operasional & s1 down by +120, s0 untouched
+      let res = executeCommand(
+        doc,
+        emptyHistory(),
+        createInsertSwimlaneLaneCommand('sw-1', 1, 'before', 'Verifikasi')
+      );
+      let swNode = res.document.pages[0].layers[0].nodes[0] as typeof swim;
+      let swData = getSwimlaneData(swNode)!;
+      expect(swData.lanes.map((l) => l.title)).toEqual([
+        'Pelanggan',
+        'Verifikasi',
+        'Operasional',
+        'Sistem',
+      ]);
+      const s0AfterIns = res.document.pages[0].layers[0].nodes.find((n) => n.id === 's0') as ShapeNode;
+      const s1AfterIns = res.document.pages[0].layers[0].nodes.find((n) => n.id === 's1') as ShapeNode;
+      expect(s0AfterIns.y).toBe(160);
+      expect(s1AfterIns.y).toBe(400); // shifted down by +120!
+
+      // 2. Reorder Lane 2 (Operasional) -> index 0 (top) -> s1 moves up by -240, s0 moves down by +120!
+      res = executeCommand(
+        res.document,
+        res.history,
+        createReorderSwimlaneLanesCommand('sw-1', 2, 0)
+      );
+      swNode = res.document.pages[0].layers[0].nodes[0] as typeof swim;
+      swData = getSwimlaneData(swNode)!;
+      expect(swData.lanes[0].title).toBe('Operasional');
+      expect(swData.lanes[1].title).toBe('Pelanggan');
+      const s0AfterReorder = res.document.pages[0].layers[0].nodes.find((n) => n.id === 's0') as ShapeNode;
+      const s1AfterReorder = res.document.pages[0].layers[0].nodes.find((n) => n.id === 's1') as ShapeNode;
+      expect(s1AfterReorder.y).toBe(160); // now inside Lane 0!
+      expect(s0AfterReorder.y).toBe(280); // now inside Lane 1!
+
+      // 3. Delete Lane 2 (Verifikasi) -> keeps 3 lanes cleanly
+      res = executeCommand(
+        res.document,
+        res.history,
+        createDeleteSwimlaneLaneCommand('sw-1', 2)
+      );
+      swNode = res.document.pages[0].layers[0].nodes[0] as typeof swim;
+      expect(getSwimlaneData(swNode)!.lanes).toHaveLength(3);
+
+      // 4. Resize container height -> lane sizes scale proportionally with ZERO bottom gap!
+      res = executeCommand(
+        res.document,
+        res.history,
+        createUpdateContainerCommand('sw-1', { h: 708 })
+      );
+      swNode = res.document.pages[0].layers[0].nodes[0] as typeof swim;
+      const resizedLanes = getSwimlaneData(swNode)!.lanes;
+      const totalLaneHeight = resizedLanes.reduce((acc, l) => acc + l.size, 0);
+      expect(totalLaneHeight).toBe(swNode.h - 28);
+    });
+
+    it('registers Camera CCTV, PABX, and Machine shapes in Network library with valid Path IR', () => {
+      for (const t of ['cctv', 'pabx', 'machine']) {
+        const node = createShapeNodeFromDefinition(t, `net-${t}`, 200, 200);
+        expect(node.shapeType).toBe(t);
+        const ir = buildShapePathIR(node);
+        expect(ir.outline.length).toBeGreaterThan(5);
+        expect(ir.details && ir.details.length).toBeGreaterThan(0);
+      }
+    });
+
+    it('exports Horizontal & Vertical Swimlanes with all lanes to PDF, SVG, and Print with selection support', async () => {
+      const doc = createBlankDocument('Export Swimlane Parity');
+      const swH = createContainerNodeFromDefinition('swimlane-horizontal', 'sw-h', 460, 294);
+      const childShape = makeShape('child-1', 260, 170, 120, 50);
+      childShape.parentId = 'sw-h';
+      childShape.text = { ...childShape.text, content: 'Cek Berkas' };
+
+      const swV = createContainerNodeFromDefinition('swimlane-vertical', 'sw-v', 340, 280);
+      doc.pages[0].layers[0].nodes = [swH, childShape];
+
+      // 1. SVG selection export when only the Swimlane container is selected auto-includes child shapes!
+      const svgSel = exportPageToSvg(doc, doc.pages[0], {
+        area: 'selection',
+        selectedIds: ['sw-h'],
+      });
+      expect(svgSel).toContain('Aktivitas Proses');
+      expect(svgSel).toContain('Pelanggan');
+      expect(svgSel).toContain('Operasional');
+      expect(svgSel).toContain('Sistem');
+      expect(svgSel).toContain('Cek Berkas');
+      expect(svgSel).toContain('fill-opacity="0.1"');
+      expect(svgSel).not.toContain('#4F46E51A');
+
+      // 2. Vector PDF export renders full Swimlane horizontal + vertical lanes (non-empty larger stream)
+      const pdfBytesH = await exportDocumentToVectorPdf(doc, { scope: 'active' });
+      expect(pdfBytesH.byteLength).toBeGreaterThan(1200);
+      expect(new TextDecoder().decode(pdfBytesH.slice(0, 8))).toContain('%PDF-');
+
+      // Selection PDF crop works cleanly too
+      const pdfBytesSel = await exportDocumentToVectorPdf(doc, {
+        scope: 'active',
+        area: 'selection',
+        selectedIds: ['sw-h'],
+      });
+      expect(pdfBytesSel.byteLength).toBeGreaterThan(1200);
+
+      // Vertical swimlane PDF + Print
+      const docV = createBlankDocument('Vertical Swimlane Export');
+      docV.pages[0].layers[0].nodes = [swV];
+      const pdfBytesV = await exportDocumentToVectorPdf(docV, { scope: 'active' });
+      expect(pdfBytesV.byteLength).toBeGreaterThan(1200);
+
+      const printPayload = buildPrintPagesPayload(docV, { area: 'page' });
+      expect(printPayload.pages[0].svg).toContain('Aktivitas Proses');
+      expect(printPayload.pages[0].svg).toContain('Pelanggan');
     });
   });
 });

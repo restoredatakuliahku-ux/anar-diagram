@@ -20,7 +20,7 @@ describe('Phase 2 Gate — Shape Registry (Shared Path IR) & Port Geometry', () 
     expect(SHAPE_DEFINITIONS.length).toBeGreaterThanOrEqual(28);
     expect(getShapesByCategory('general')).toHaveLength(10);
     expect(getShapesByCategory('flowchart')).toHaveLength(9);
-    expect(getShapesByCategory('network')).toHaveLength(9);
+    expect(getShapesByCategory('network')).toHaveLength(12);
 
     for (const def of SHAPE_DEFINITIONS) {
       const node = createShapeNodeFromDefinition(def.type, `test-${def.type}`, 200, 150);
