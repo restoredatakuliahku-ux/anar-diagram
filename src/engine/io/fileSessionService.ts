@@ -46,8 +46,10 @@ export interface ActiveFileBinding {
 export interface SaveFileResult {
   status: 'saved' | 'cancelled' | 'needs-fallback-dialog';
   fileName?: string;
+  filePath?: string;
   binding?: ActiveFileBinding;
   inPlace?: boolean;
+  virtualBytes?: Uint8Array;
 }
 
 export interface OpenFileResult {
@@ -104,6 +106,58 @@ export function shouldSyncTitleOnSave(currentTitle: string, forceSaveAs: boolean
 
 function getPickerWindow(): PickerWindow | null {
   return typeof window !== 'undefined' ? (window as unknown as PickerWindow) : null;
+}
+
+export function isTauriDesktopRuntime(): boolean {
+  const w = getPickerWindow();
+  return Boolean(w?.__TAURI_INTERNALS__);
+}
+
+export async function getTauriDefaultSaveDir(): Promise<string | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<string>('get_default_save_dir');
+  } catch {
+    return null;
+  }
+}
+
+export async function saveProjectToTauriPath(
+  fullPath: string,
+  bytes: Uint8Array
+): Promise<SaveFileResult> {
+  const cleanPath = fullPath.trim();
+  const finalPath = cleanPath.toLowerCase().endsWith('.ffd')
+    ? cleanPath
+    : `${cleanPath}.ffd`;
+  const displayName = finalPath.split(/[\\/]/).pop() || 'nodo-diagram.ffd';
+  await writeBytesToTauriPath(finalPath, bytes);
+  const nextBinding: ActiveFileBinding = {
+    kind: 'tauri-path',
+    name: displayName,
+    path: finalPath,
+  };
+  activeBinding = nextBinding;
+  return {
+    status: 'saved',
+    fileName: displayName,
+    filePath: finalPath,
+    binding: nextBinding,
+    inPlace: true,
+  };
+}
+
+export async function openNewAppWindow(): Promise<'tauri' | 'browser'> {
+  if (isTauriDesktopRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_new_window');
+    return 'tauri';
+  }
+  if (typeof window !== 'undefined') {
+    window.open(window.location.href, '_blank', 'noopener');
+  }
+  return 'browser';
 }
 
 export function supportsNativeSavePicker(): boolean {
@@ -168,6 +222,7 @@ export async function saveProjectBytes(
       return {
         status: 'saved',
         fileName: activeBinding.name,
+        filePath: activeBinding.path,
         binding: activeBinding,
         inPlace: true,
       };
@@ -185,6 +240,18 @@ export async function saveProjectBytes(
         if (isAbortError(err)) return { status: 'cancelled' };
         // Fall through to picker if permission expired or file moved
       }
+    }
+    if (activeBinding.kind === 'virtual') {
+      // Already saved once in a fallback browser without File System Access API:
+      // Ctrl+S saves directly using the bound filename without popping Save As again!
+      const bytes = resolveBytes(activeBinding.name);
+      return {
+        status: 'saved',
+        fileName: activeBinding.name,
+        binding: activeBinding,
+        inPlace: true,
+        virtualBytes: bytes,
+      };
     }
   }
 

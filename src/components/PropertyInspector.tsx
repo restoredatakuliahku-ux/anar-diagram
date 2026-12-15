@@ -3,8 +3,14 @@ import * as Tabs from '@radix-ui/react-tabs';
 import { useTranslation } from 'react-i18next';
 import {
   AlignCenter,
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
   AlignLeft,
   AlignRight,
+  AlignStartHorizontal,
+  AlignStartVertical,
   Bold,
   FlipHorizontal2,
   FlipVertical2,
@@ -27,11 +33,15 @@ import type {
 import { useDocumentStore } from '@/core/store/useDocumentStore';
 import { useEditorStore } from '@/core/store/useEditorStore';
 import {
+  createAlignNodesCommand,
   createPasteStyleCommand,
   createSameSizeNodesCommand,
   createUpdateGridCommand,
   createUpdateShapeGeometryCommand,
+  type AlignMode,
 } from '@/core/commands/nodeCommands';
+import { createUpdateConnectorsCommand } from '@/core/commands/connectorCommands';
+import { ARROW_MARKER_TYPES } from '@/engine/connectors/connectorGeometry';
 import {
   createApplyStylePresetToPageCommand,
   createMoveNodesToLayerCommand,
@@ -146,7 +156,9 @@ export interface PropertyInspectorProps {
   selectedIds: string[];
   selectedShapes: ShapeNode[];
   selectedConnector: ConnectorNode | null;
+  selectedConnectors?: ConnectorNode[];
   selectedContainer: ContainerNode | null;
+  alignUnitCount?: number;
 }
 
 /**
@@ -208,7 +220,9 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
   selectedIds,
   selectedShapes,
   selectedConnector,
+  selectedConnectors = [],
   selectedContainer,
+  alignUnitCount = selectedShapes.length,
 }) => {
   const { t } = useTranslation();
   const dispatch = useDocumentStore((s) => s.dispatch);
@@ -221,12 +235,177 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
   const [newMetaVal, setNewMetaVal] = useState('');
   const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
 
+  const renderObjectAlignSection = (targetIds: string[], unitCount: number) => {
+    const contextLabel =
+      unitCount <= 1 ? 'Terhadap Halaman' : `Antar Objek (${unitCount} unit)`;
+    const items: Array<{ mode: AlignMode; label: string; Icon: React.FC<{ className?: string }> }> = [
+      { mode: 'left', label: 'Rata Kiri', Icon: AlignStartVertical },
+      { mode: 'center', label: 'Rata Tengah (H)', Icon: AlignCenterVertical },
+      { mode: 'right', label: 'Rata Kanan', Icon: AlignEndVertical },
+      { mode: 'top', label: 'Rata Atas', Icon: AlignStartHorizontal },
+      { mode: 'middle', label: 'Rata Tengah (V)', Icon: AlignCenterHorizontal },
+      { mode: 'bottom', label: 'Rata Bawah', Icon: AlignEndHorizontal },
+    ];
+    return (
+      <div className="space-y-1.5 rounded-control border border-border/80 bg-app/40 p-2">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-muted">Object Align</span>
+          <span className="rounded bg-primary-soft px-1.5 py-0.5 text-[10px] font-medium text-primary">
+            {contextLabel}
+          </span>
+        </div>
+        <div className="grid grid-cols-6 gap-1">
+          {items.map(({ mode, label, Icon }) => (
+            <button
+              key={mode}
+              type="button"
+              title={`${label} (${contextLabel})`}
+              aria-label={`Object ${label}`}
+              onClick={() => dispatch(createAlignNodesCommand(targetIds, mode))}
+              className="flex h-7 items-center justify-center rounded-control border border-border bg-panel text-ink transition-colors hover:border-primary hover:bg-primary-soft hover:text-primary"
+            >
+              <Icon className="h-3.5 w-3.5" />
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  const renderBatchConnectorSection = (conns: ConnectorNode[], heading: string) => {
+    const sample = conns[0];
+    if (!sample) return null;
+    const ids = conns.map((c) => c.id);
+    return (
+      <div className="space-y-2 rounded-control border border-border/80 bg-app/40 p-2">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-muted">{heading}</span>
+          <span className="rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+            {conns.length}
+          </span>
+        </div>
+        <div className="space-y-1">
+          <span className="text-[11px] text-muted">Warna Garis</span>
+          <HexColorInput
+            value={sample.style.stroke ?? '#64748B'}
+            onChange={(hex) =>
+              dispatch(createUpdateConnectorsCommand(ids, { style: { stroke: hex } }))
+            }
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <label className="space-y-1">
+            <span className="text-[11px] text-muted">Tebal (px)</span>
+            <BufferedNumberInput
+              min={0.5}
+              max={12}
+              step={0.5}
+              value={sample.style.strokeWidth ?? 1.5}
+              onChange={(strokeWidth) =>
+                dispatch(createUpdateConnectorsCommand(ids, { style: { strokeWidth } }))
+              }
+              className="h-7 w-full rounded-control border border-border bg-app px-2 font-mono"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-muted">Pola Garis</span>
+            <select
+              value={sample.style.strokeDash ?? 'solid'}
+              onChange={(e) =>
+                dispatch(
+                  createUpdateConnectorsCommand(ids, {
+                    style: {
+                      strokeDash: e.target.value as 'solid' | 'dashed' | 'dotted',
+                    },
+                  })
+                )
+              }
+              className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+            >
+              <option value="solid">Solid</option>
+              <option value="dashed">Dash</option>
+              <option value="dotted">Dot</option>
+            </select>
+          </label>
+        </div>
+        <label className="block space-y-1">
+          <span className="text-[11px] text-muted">Routing Konektor</span>
+          <select
+            value={sample.routing}
+            onChange={(e) =>
+              dispatch(
+                createUpdateConnectorsCommand(ids, {
+                  routing: e.target.value as ConnectorNode['routing'],
+                })
+              )
+            }
+            className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+          >
+            <option value="orthogonal">Orthogonal (Siku)</option>
+            <option value="straight">Straight (Lurus)</option>
+            <option value="curved">Curved (Lengkung)</option>
+            <option value="free">Free (Bebas)</option>
+          </select>
+        </label>
+        <div className="grid grid-cols-2 gap-1.5">
+          <label className="space-y-1">
+            <span className="text-[11px] text-muted">Ujung Awal</span>
+            <select
+              value={sample.arrowStart}
+              onChange={(e) =>
+                dispatch(
+                  createUpdateConnectorsCommand(ids, { arrowStart: e.target.value })
+                )
+              }
+              className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+            >
+              {ARROW_MARKER_TYPES.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-[11px] text-muted">Ujung Akhir</span>
+            <select
+              value={sample.arrowEnd}
+              onChange={(e) =>
+                dispatch(
+                  createUpdateConnectorsCommand(ids, { arrowEnd: e.target.value })
+                )
+              }
+              className="h-7 w-full rounded-control border border-border bg-app px-1.5"
+            >
+              {ARROW_MARKER_TYPES.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+    );
+  };
+
   if (selectedConnector) {
     return <ConnectorInspector connector={selectedConnector} shapeMap={shapeMap} />;
   }
 
   if (selectedContainer) {
     return <ContainerInspector container={selectedContainer} />;
+  }
+
+  if (selectedShapes.length === 0 && selectedConnectors.length > 0) {
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="rounded-control bg-primary-soft px-2.5 py-2 font-medium text-primary">
+          {selectedConnectors.length} konektor dipilih
+        </div>
+        {renderBatchConnectorSection(selectedConnectors, 'Gaya Konektor (Massal)')}
+      </div>
+    );
   }
 
   // Empty selection -> Canvas, Surround, Grid, Page & Diagram Theme Settings (Phase 18)
@@ -605,6 +784,8 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
           {t('inspector.multiSelection', { count: selectedShapes.length })}
         </div>
 
+        {renderObjectAlignSection(selectedIds, alignUnitCount)}
+
         <div className="space-y-2 rounded-control border border-border/80 bg-app/40 p-2">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-muted">Fill (Massal)</span>
@@ -700,6 +881,9 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
             </select>
           </div>
         </div>
+
+        {selectedConnectors.length > 0 &&
+          renderBatchConnectorSection(selectedConnectors, 'Gaya Konektor dalam Grup')}
 
         <button
           type="button"
@@ -1539,6 +1723,8 @@ export const PropertyInspector: React.FC<PropertyInspectorProps> = ({
 
         {/* ARRANGE TAB */}
         <Tabs.Content value="arrange" className="space-y-3 outline-none">
+          {renderObjectAlignSection([shape.id], 1)}
+
           <div className="grid grid-cols-2 gap-2">
             <ScrubNumberInput
               label="X"

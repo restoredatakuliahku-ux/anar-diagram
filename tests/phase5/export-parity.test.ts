@@ -11,8 +11,8 @@ import {
 } from '@/engine/export/rasterPdfExporter';
 
 describe('Phase 5 Gate — 10 Starter Templates, SVG Shared-IR Export, Vector PDF & Print Tiling', () => {
-  it('validates all 10 PRD starter templates against .ffd v1 JSON Schema', () => {
-    expect(STARTER_TEMPLATES).toHaveLength(10);
+  it('validates all starter templates against .ffd v1 JSON Schema', () => {
+    expect(STARTER_TEMPLATES.length).toBeGreaterThanOrEqual(11);
     const ajv = new Ajv2020({ allErrors: true, strict: false });
     addFormats(ajv);
     const validate = ajv.compile(schema);

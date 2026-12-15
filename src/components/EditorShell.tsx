@@ -10,6 +10,7 @@ import React, {
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
+  AlertTriangle,
   AlignCenterHorizontal,
   AlignCenterVertical,
   AlignEndHorizontal,
@@ -20,6 +21,7 @@ import {
   AlignVerticalDistributeCenter,
   ArrowDownToLine,
   ArrowUpToLine,
+  Clock,
   Command,
   Copy,
   Download,
@@ -28,13 +30,8 @@ import {
   Grid,
   Group,
   Hand,
-  HelpCircle,
-  History,
-  Home,
-  ImagePlus,
   Lock,
   Magnet,
-  Map as MapIcon,
   Maximize2,
   Minus,
   Monitor,
@@ -46,10 +43,7 @@ import {
   Pencil,
   Plus,
   Redo2,
-  Route,
   Save,
-  SaveAll,
-  Search,
   Sparkles,
   Spline,
   Sun,
@@ -58,9 +52,7 @@ import {
   Undo2,
   Ungroup,
   Unlock,
-  Wand2,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   createAddNodesCommand,
@@ -108,15 +100,19 @@ import {
 } from '@/core/commands/pageLayerCommands';
 import {
   buildFlattenedScene,
+  collectRelevantConnectors,
+  collectSelectionSubgraph,
   getActivePage,
 } from '@/core/model/sceneHelpers';
-import type {
-  ConnectorNode,
-  ContainerNode,
-  CustomShapeRecord,
-  DiagramMode,
-  Page,
-  ShapeNode,
+import {
+  createBlankDocument,
+  type ConnectorNode,
+  type ContainerNode,
+  type CustomShapeRecord,
+  type DiagramMode,
+  type FlowForgeDocument,
+  type Page,
+  type ShapeNode,
 } from '@/core/model/types';
 import {
   createContainerNodeFromDefinition,
@@ -145,6 +141,7 @@ import {
   zoomViewportAtPoint,
 } from '@/engine/geometry/geometry';
 import type { ContentRenderTelemetry } from '@/engine/renderer/multiLayerRenderer';
+import { DesktopMenuBar } from '@/components/DesktopMenuBar';
 import { CanvasWorkspace } from '@/components/CanvasWorkspace';
 import { ShapeLibraryPanel } from '@/components/ShapeLibraryPanel';
 import {
@@ -213,13 +210,17 @@ import {
   buildSuggestedFfdFilename,
   clearActiveFileBinding,
   deriveProjectTitleFromFilename,
+  getActiveFileBinding,
+  getTauriDefaultSaveDir,
+  isTauriDesktopRuntime,
+  openNewAppWindow,
   openProjectFileWithPicker,
   saveProjectBytes,
+  saveProjectToTauriPath,
   setActiveFileBinding,
   shouldSyncTitleOnSave,
 } from '@/engine/io/fileSessionService';
 import { printDiagram } from '@/engine/export/printEngine';
-import type { FlowForgeDocument } from '@/core/model/types';
 
 let idCounter = 1;
 function nextNodeId(prefix: string): string {
@@ -275,6 +276,8 @@ export const EditorShell: React.FC = () => {
   const showMinimap = useEditorStore((s) => s.showMinimap);
   const editingNodeId = useEditorStore((s) => s.editingNodeId);
   const toastMessage = useEditorStore((s) => s.toastMessage);
+  const autoSaveEnabled = useEditorStore((s) => s.autoSaveEnabled);
+  const autoSaveIntervalSec = useEditorStore((s) => s.autoSaveIntervalSec);
 
   const setSelection = useEditorStore((s) => s.setSelection);
   const clearSelection = useEditorStore((s) => s.clearSelection);
@@ -288,6 +291,7 @@ export const EditorShell: React.FC = () => {
   const setShowMinimap = useEditorStore((s) => s.setShowMinimap);
   const setEditingNodeId = useEditorStore((s) => s.setEditingNodeId);
   const showToast = useEditorStore((s) => s.showToast);
+  const setAutoSaveEnabled = useEditorStore((s) => s.setAutoSaveEnabled);
 
   const [systemDark, setSystemDark] = useState(
     () =>
@@ -335,6 +339,10 @@ export const EditorShell: React.FC = () => {
   const [currentFileName, setCurrentFileName] = useState<string | null>(null);
   const [saveAsModalOpen, setSaveAsModalOpen] = useState(false);
   const [saveAsFilenameDraft, setSaveAsFilenameDraft] = useState('');
+  const [saveAsIsTauriPath, setSaveAsIsTauriPath] = useState(false);
+  const [pendingCloseAction, setPendingCloseAction] = useState<
+    'close-window' | 'new-doc' | 'open-file' | 'open-welcome' | null
+  >(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [editingDocTitle, setEditingDocTitle] = useState(false);
   const [docTitleDraft, setDocTitleDraft] = useState('');
@@ -346,6 +354,10 @@ export const EditorShell: React.FC = () => {
   const importAssetInputRef = useRef<HTMLInputElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const fileDropDepthRef = useRef(0);
+  const dirtyRef = useRef(dirty);
+  const allowCloseRef = useRef(false);
+  const postFallbackSaveActionRef = useRef<(() => void) | null>(null);
+  dirtyRef.current = dirty;
 
   const [telemetry, setTelemetry] = useState<
     ContentRenderTelemetry & { workerRouteMs: number | null }
@@ -379,6 +391,11 @@ export const EditorShell: React.FC = () => {
     return scene.connectors.find((c) => c.id === selectedIds[0]) ?? null;
   }, [selectedIds, scene.connectors]);
 
+  const selectedConnectors = useMemo<ConnectorNode[]>(
+    () => collectRelevantConnectors(scene, selectedIds),
+    [scene, selectedIds]
+  );
+
   const selectedContainer = useMemo<ContainerNode | null>(() => {
     if (selectedIds.length !== 1) return null;
     return scene.containerMap.get(selectedIds[0]) ?? null;
@@ -406,6 +423,25 @@ export const EditorShell: React.FC = () => {
     [scene.groups, selectedSet, selectedShapes]
   );
   const canGroup = selectedIds.length >= 2 && !isSingleExactGroup;
+
+  const alignUnitCount = useMemo(() => {
+    const unlockedShapes = selectedShapes.filter((s) => !s.locked);
+    if (unlockedShapes.length === 0) return 0;
+    const unlockedSet = new Set(unlockedShapes.map((s) => s.id));
+    const groupedIds = new Set<string>();
+    let units = 0;
+    for (const g of scene.groups) {
+      const members = g.childIds.filter((id) => unlockedSet.has(id));
+      if (members.length > 0 && members.length === g.childIds.length) {
+        units += 1;
+        for (const id of members) groupedIds.add(id);
+      }
+    }
+    for (const s of unlockedShapes) {
+      if (!groupedIds.has(s.id)) units += 1;
+    }
+    return units;
+  }, [selectedShapes, scene.groups]);
 
   const handleGroup = useCallback(() => {
     if (!canGroup) {
@@ -581,11 +617,11 @@ export const EditorShell: React.FC = () => {
   );
 
   const handleInsertContainerAtCenter = useCallback(
-    (containerType: ContainerNode['containerType']) => {
+    (containerPreset: string) => {
       const cx = (stageSizeRef.current.width / 2 - viewport.offsetX) / viewport.zoom;
       const cy = (stageSizeRef.current.height / 2 - viewport.offsetY) / viewport.zoom;
       const id = nextNodeId('cont');
-      const cont = createContainerNodeFromDefinition(containerType, id, cx, cy);
+      const cont = createContainerNodeFromDefinition(containerPreset, id, cx, cy);
       dispatch(createAddContainerCommand(cont));
       setSelection([id]);
     },
@@ -668,12 +704,16 @@ export const EditorShell: React.FC = () => {
 
   const handleCopy = useCallback(() => {
     if (selectedIds.length === 0) return;
-    const nodes = selectedIds
-      .map((id) => scene.nodeMap.get(id))
-      .filter((n): n is NonNullable<typeof n> => Boolean(n));
+    const nodes = collectSelectionSubgraph(scene, selectedIds);
     setClipboard(nodes);
-    showToast(`${nodes.length} objek disalin`);
-  }, [selectedIds, scene.nodeMap, setClipboard, showToast]);
+    const shapeCount = nodes.filter((n) => n.kind === 'shape').length;
+    const connCount = nodes.filter((n) => n.kind === 'connector').length;
+    if (shapeCount > 0 && connCount > 0) {
+      showToast(`${shapeCount} shape & ${connCount} konektor disalin`);
+    } else {
+      showToast(`${nodes.length} objek disalin`);
+    }
+  }, [selectedIds, scene, setClipboard, showToast]);
 
   const handlePaste = useCallback(
     (inPlace = false) => {
@@ -683,22 +723,26 @@ export const EditorShell: React.FC = () => {
         nextNodeId(old.split('-')[0] || 'node')
       );
       dispatch(createAddNodesCommand(cloned, inPlace ? 'Paste in place' : 'Paste'));
-      setSelection(cloned.filter((n) => n.kind === 'shape').map((n) => n.id));
+      const nextSel = cloned
+        .filter((n) => n.kind === 'shape' || n.kind === 'container' || n.kind === 'connector')
+        .map((n) => n.id);
+      setSelection(nextSel);
     },
     [clipboard, incrementPasteCount, dispatch, setSelection]
   );
 
   const handleDuplicate = useCallback(() => {
     if (selectedIds.length === 0) return;
-    const nodes = selectedIds
-      .map((id) => scene.nodeMap.get(id))
-      .filter((n): n is NonNullable<typeof n> => Boolean(n));
+    const nodes = collectSelectionSubgraph(scene, selectedIds);
     const { cloned } = cloneNodesWithNewIds(nodes, 24, 24, (old) =>
       nextNodeId(old.split('-')[0] || 'node')
     );
     dispatch(createAddNodesCommand(cloned, 'Duplicate'));
-    setSelection(cloned.filter((n) => n.kind === 'shape').map((n) => n.id));
-  }, [selectedIds, scene.nodeMap, dispatch, setSelection]);
+    const nextSel = cloned
+      .filter((n) => n.kind === 'shape' || n.kind === 'container' || n.kind === 'connector')
+      .map((n) => n.id);
+    setSelection(nextSel);
+  }, [selectedIds, scene, dispatch, setSelection]);
 
   const handleDelete = useCallback(() => {
     if (selectedIds.length === 0) return;
@@ -872,16 +916,40 @@ export const EditorShell: React.FC = () => {
     });
   }, []);
 
-  // 30-second background autosave loop when document has unsaved edits (PRD 4.11)
+  // Configurable background Auto-Save loop (PRD 4.11 + Phase 21 Auto-Save Option)
   useEffect(() => {
-    if (!dirty) return;
+    if (!autoSaveEnabled || !dirty) return;
+    const intervalMs = Math.max(15, autoSaveIntervalSec) * 1000;
     const timer = window.setInterval(() => {
-      void saveAutosaveSession(doc).then((saved) => {
+      void (async () => {
+        try {
+          const binding = getActiveFileBinding();
+          if (
+            binding &&
+            (binding.kind === 'tauri-path' || binding.kind === 'fs-handle')
+          ) {
+            const assetBlobs = collectDocumentAssetBlobs(doc);
+            const res = await saveProjectBytes(
+              () => packFfdArchive(doc, assetBlobs),
+              doc.title,
+              false
+            );
+            if (res.status === 'saved') {
+              markClean();
+              setLastAutosaveAt(new Date().toISOString());
+              await clearAutosaveSession(doc.id);
+              return;
+            }
+          }
+        } catch {
+          // Fallback silently to crash-recovery storage if file target is temporarily unavailable
+        }
+        const saved = await saveAutosaveSession(doc);
         setLastAutosaveAt(saved.savedAt);
-      });
-    }, 30_000);
+      })();
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [doc, dirty]);
+  }, [doc, dirty, autoSaveEnabled, autoSaveIntervalSec, markClean]);
 
   const handleLoadDocument = useCallback(
     (
@@ -912,19 +980,43 @@ export const EditorShell: React.FC = () => {
     document.title = `${doc.title}${dirty ? ' •' : ''} — ${t('app.name')}`;
   }, [doc.title, dirty, t]);
 
-  // Warn before closing tab/window with unsaved edits (Visio / Word style)
+  // Warn before closing browser tab OR Tauri desktop window with unsaved edits
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (!dirty) return;
+      if (!dirtyRef.current || allowCloseRef.current) return;
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [dirty]);
+
+    let unlistenTauri: (() => void) | null = null;
+    if (isTauriDesktopRuntime()) {
+      void import('@tauri-apps/api/window')
+        .then(({ getCurrentWindow }) => {
+          const win = getCurrentWindow();
+          return win.onCloseRequested((event) => {
+            if (dirtyRef.current && !allowCloseRef.current) {
+              event.preventDefault();
+              setPendingCloseAction('close-window');
+            }
+          });
+        })
+        .then((unlisten) => {
+          unlistenTauri = unlisten;
+        })
+        .catch(() => {
+          // Ignore if Tauri window API is unavailable
+        });
+    }
+
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (unlistenTauri) unlistenTauri();
+    };
+  }, []);
 
   const handleSaveFfd = useCallback(
-    async (forceSaveAs = false) => {
+    async (forceSaveAs = false): Promise<boolean> => {
       try {
         const assetBlobs = collectDocumentAssetBlobs(doc);
         let savedDocSnapshot = doc;
@@ -943,24 +1035,42 @@ export const EditorShell: React.FC = () => {
         );
 
         if (result.status === 'cancelled') {
-          return;
+          return false;
         }
         if (result.status === 'needs-fallback-dialog') {
-          setSaveAsFilenameDraft(
-            currentFileName || buildSuggestedFfdFilename(doc.title)
-          );
+          const suggestedFile =
+            currentFileName || buildSuggestedFfdFilename(doc.title);
+          if (isTauriDesktopRuntime()) {
+            const existingBinding = getActiveFileBinding();
+            const defaultDir = await getTauriDefaultSaveDir();
+            const baseName = suggestedFile.split(/[\\/]/).pop() || buildSuggestedFfdFilename(doc.title);
+            const prefillPath =
+              existingBinding?.kind === 'tauri-path' && existingBinding.path
+                ? existingBinding.path
+                : defaultDir
+                  ? `${defaultDir.replace(/[\\/]+$/, '')}/${baseName}`
+                  : baseName;
+            setSaveAsIsTauriPath(true);
+            setSaveAsFilenameDraft(prefillPath);
+          } else {
+            setSaveAsIsTauriPath(false);
+            setSaveAsFilenameDraft(suggestedFile);
+          }
           setSaveAsModalOpen(true);
-          return;
+          return false;
         }
 
         const savedName = result.fileName || buildSuggestedFfdFilename(doc.title);
+        if (result.virtualBytes) {
+          downloadBytes(result.virtualBytes, savedName, 'application/zip');
+        }
         if (savedDocSnapshot.title !== doc.title) {
           setDocumentTitleSilent(savedDocSnapshot.title);
         }
         setCurrentFileName(savedName);
         markClean();
         await upsertRecentFile(
-          savedName,
+          result.filePath || savedName,
           savedDocSnapshot.title,
           JSON.stringify(savedDocSnapshot)
         );
@@ -971,10 +1081,12 @@ export const EditorShell: React.FC = () => {
             ? `Perubahan disimpan ke ${savedName}`
             : `Tersimpan di ${savedName}`
         );
+        return true;
       } catch (err) {
         showToast(
           `Gagal menyimpan: ${err instanceof Error ? err.message : String(err)}`
         );
+        return false;
       }
     },
     [doc, currentFileName, setDocumentTitleSilent, markClean, showToast]
@@ -982,25 +1094,49 @@ export const EditorShell: React.FC = () => {
 
   const handleConfirmFallbackSaveAs = useCallback(async () => {
     const raw = saveAsFilenameDraft.trim() || buildSuggestedFfdFilename(doc.title);
-    const filename = raw.toLowerCase().endsWith('.ffd') ? raw : `${raw}.ffd`;
-    const derivedTitle = deriveProjectTitleFromFilename(filename);
+    const finalTarget = raw.toLowerCase().endsWith('.ffd') ? raw : `${raw}.ffd`;
+    const displayName = finalTarget.split(/[\\/]/).pop() || 'nodo-diagram.ffd';
+    const derivedTitle = deriveProjectTitleFromFilename(displayName);
     const savedDoc =
       derivedTitle && derivedTitle !== doc.title ? { ...doc, title: derivedTitle } : doc;
     const assetBlobs = collectDocumentAssetBlobs(savedDoc);
     const zipBytes = packFfdArchive(savedDoc, assetBlobs);
-    downloadBytes(zipBytes, filename, 'application/zip');
-    setActiveFileBinding({ kind: 'virtual', name: filename });
-    if (savedDoc.title !== doc.title) {
-      setDocumentTitleSilent(savedDoc.title);
+
+    try {
+      if (saveAsIsTauriPath && isTauriDesktopRuntime()) {
+        await saveProjectToTauriPath(finalTarget, zipBytes);
+      } else {
+        downloadBytes(zipBytes, displayName, 'application/zip');
+        setActiveFileBinding({ kind: 'virtual', name: displayName });
+      }
+
+      if (savedDoc.title !== doc.title) {
+        setDocumentTitleSilent(savedDoc.title);
+      }
+      setCurrentFileName(displayName);
+      markClean();
+      await upsertRecentFile(finalTarget, savedDoc.title, JSON.stringify(savedDoc));
+      await clearAutosaveSession(doc.id);
+      setRecoveryEntry(null);
+      setSaveAsModalOpen(false);
+      showToast(`Tersimpan sebagai ${displayName}`);
+
+      const postAction = postFallbackSaveActionRef.current;
+      postFallbackSaveActionRef.current = null;
+      if (postAction) postAction();
+    } catch (err) {
+      showToast(
+        `Gagal menyimpan file: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
-    setCurrentFileName(filename);
-    markClean();
-    await upsertRecentFile(filename, savedDoc.title, JSON.stringify(savedDoc));
-    await clearAutosaveSession(doc.id);
-    setRecoveryEntry(null);
-    setSaveAsModalOpen(false);
-    showToast(`Tersimpan sebagai ${filename}`);
-  }, [saveAsFilenameDraft, doc, setDocumentTitleSilent, markClean, showToast]);
+  }, [
+    saveAsFilenameDraft,
+    saveAsIsTauriPath,
+    doc,
+    setDocumentTitleSilent,
+    markClean,
+    showToast,
+  ]);
 
   const processOpenedFile = useCallback(
     async (file: File, preserveBinding = false) => {
@@ -1038,6 +1174,97 @@ export const EditorShell: React.FC = () => {
     }
     openFileInputRef.current?.click();
   }, [processOpenedFile, showToast]);
+
+  const executePendingCloseAction = useCallback(
+    async (action: 'close-window' | 'new-doc' | 'open-file' | 'open-welcome') => {
+      if (action === 'new-doc') {
+        handleLoadDocument(createBlankDocument('Untitled Diagram'));
+        return;
+      }
+      if (action === 'open-file') {
+        await handleTriggerOpenFile();
+        return;
+      }
+      if (action === 'open-welcome') {
+        setWelcomeOpen(true);
+        return;
+      }
+      if (action === 'close-window') {
+        allowCloseRef.current = true;
+        if (isTauriDesktopRuntime()) {
+          try {
+            const { getCurrentWindow } = await import('@tauri-apps/api/window');
+            await getCurrentWindow().destroy();
+            return;
+          } catch {
+            // fallback to window.close
+          }
+        }
+        window.close();
+      }
+    },
+    [handleLoadDocument, handleTriggerOpenFile]
+  );
+
+  const handleRequestNewDocument = useCallback(() => {
+    if (dirtyRef.current) {
+      setPendingCloseAction('new-doc');
+      return;
+    }
+    handleLoadDocument(createBlankDocument('Untitled Diagram'));
+  }, [handleLoadDocument]);
+
+  const handleRequestOpenFile = useCallback(() => {
+    if (dirtyRef.current) {
+      setPendingCloseAction('open-file');
+      return;
+    }
+    void handleTriggerOpenFile();
+  }, [handleTriggerOpenFile]);
+
+  const handleRequestOpenWelcome = useCallback(() => {
+    if (dirtyRef.current) {
+      setPendingCloseAction('open-welcome');
+      return;
+    }
+    setWelcomeOpen(true);
+  }, []);
+
+  const handleNewWindow = useCallback(async () => {
+    try {
+      const mode = await openNewAppWindow();
+      showToast(
+        mode === 'tauri'
+          ? 'Jendela Nodo baru dibuka'
+          : 'Tab baru Nodo dibuka'
+      );
+    } catch (err) {
+      showToast(
+        `Gagal membuka jendela baru: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }, [showToast]);
+
+  const handleConfirmSaveAndContinue = useCallback(async () => {
+    const action = pendingCloseAction;
+    if (!action) return;
+    setPendingCloseAction(null);
+    postFallbackSaveActionRef.current = () => {
+      void executePendingCloseAction(action);
+    };
+    const savedImmediately = await handleSaveFfd(false);
+    if (savedImmediately) {
+      postFallbackSaveActionRef.current = null;
+      await executePendingCloseAction(action);
+    }
+  }, [pendingCloseAction, handleSaveFfd, executePendingCloseAction]);
+
+  const handleConfirmDiscardAndContinue = useCallback(async () => {
+    const action = pendingCloseAction;
+    if (!action) return;
+    setPendingCloseAction(null);
+    await executePendingCloseAction(action);
+  }, [pendingCloseAction, executePendingCloseAction]);
 
   const handleOpenFileChange = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1204,11 +1431,13 @@ export const EditorShell: React.FC = () => {
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const lang = i18n.language === 'en' ? 'en' : 'id';
     const actions: PaletteItem[] = [
+      { id: 'act-new-doc', group: 'action', label: 'Dokumen Baru (New Document)', onSelect: handleRequestNewDocument },
+      { id: 'act-new-window', group: 'action', label: 'Jendela Baru (New Window)', shortcut: 'Ctrl+Shift+N', onSelect: () => void handleNewWindow() },
       { id: 'act-save', group: 'action', label: 'Save (.ffd)', shortcut: 'Ctrl+S', onSelect: () => void handleSaveFfd(false) },
       { id: 'act-save-as', group: 'action', label: 'Save As (.ffd)...', shortcut: 'Ctrl+Shift+S', onSelect: () => void handleSaveFfd(true) },
-      { id: 'act-open', group: 'action', label: 'Open .ffd / .json File', shortcut: 'Ctrl+O', onSelect: () => void handleTriggerOpenFile() },
+      { id: 'act-open', group: 'action', label: 'Open .ffd / .json File', shortcut: 'Ctrl+O', onSelect: handleRequestOpenFile },
       { id: 'act-export', group: 'action', label: 'Export SVG / PNG / PDF', shortcut: 'Ctrl+E', onSelect: () => setExportOpen(true) },
-      { id: 'act-welcome', group: 'action', label: 'Open Welcome & Templates', onSelect: () => setWelcomeOpen(true) },
+      { id: 'act-welcome', group: 'action', label: 'Open Welcome & Templates', onSelect: handleRequestOpenWelcome },
       { id: 'act-history', group: 'action', label: 'Open Version Snapshots', onSelect: () => setHistoryOpen(true) },
       { id: 'act-undo', group: 'action', label: 'Undo', shortcut: 'Ctrl+Z', onSelect: undo },
       { id: 'act-redo', group: 'action', label: 'Redo', shortcut: 'Ctrl+Y', onSelect: redo },
@@ -1302,9 +1531,10 @@ export const EditorShell: React.FC = () => {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
-      if (mod && key === 'n' && !e.shiftKey) {
+      if (mod && key === 'n') {
         e.preventDefault();
-        handleAddPage();
+        if (e.shiftKey) void handleNewWindow();
+        else handleAddPage();
         return;
       }
       if (mod && key === 'k') {
@@ -1319,7 +1549,7 @@ export const EditorShell: React.FC = () => {
       }
       if (mod && key === 'o') {
         e.preventDefault();
-        void handleTriggerOpenFile();
+        handleRequestOpenFile();
         return;
       }
       if (mod && key === 'e') {
@@ -1538,8 +1768,9 @@ export const EditorShell: React.FC = () => {
     powerToolsOpen,
     customShapeOpen,
     handleSaveFfd,
-    handleTriggerOpenFile,
+    handleRequestOpenFile,
     handleAddPage,
+    handleNewWindow,
     setActiveTool,
     clearSelection,
   ]);
@@ -1616,9 +1847,12 @@ export const EditorShell: React.FC = () => {
           <button
             type="button"
             onClick={() => setLeftOpen((v) => !v)}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-control transition-colors hover:bg-app ${
+              leftOpen ? 'text-ink' : 'text-muted hover:text-ink'
+            }`}
             title="Toggle Library (Ctrl+\)"
             aria-label="Toggle Library Panel"
+            aria-pressed={leftOpen}
           >
             <PanelLeft className="h-4 w-4" />
           </button>
@@ -1632,6 +1866,105 @@ export const EditorShell: React.FC = () => {
             <span className="hidden text-xs font-bold tracking-tight text-ink sm:inline">
               {t('app.name')}
             </span>
+          </div>
+
+          <div className="hidden h-4 w-px shrink-0 bg-border md:block" />
+
+          <div className="hidden md:flex">
+            <DesktopMenuBar
+              onNewDocument={handleRequestNewDocument}
+              onNewWindow={() => void handleNewWindow()}
+              onOpenWelcome={handleRequestOpenWelcome}
+              onOpenFile={handleRequestOpenFile}
+              onSave={() => void handleSaveFfd(false)}
+              onSaveAs={() => void handleSaveFfd(true)}
+              onOpenHistory={() => setHistoryOpen(true)}
+              onOpenExport={() => setExportOpen(true)}
+              onPrint={() => printDiagram(doc, { area: 'page', activePage, selectedIds })}
+              autoSaveEnabled={autoSaveEnabled}
+              onToggleAutoSave={(enabled) => {
+                setAutoSaveEnabled(enabled);
+                showToast(
+                  enabled ? 'Auto-Save diaktifkan' : 'Auto-Save dinonaktifkan'
+                );
+              }}
+              canUndo={history.past.length > 0}
+              canRedo={history.future.length > 0}
+              hasSelection={selectedIds.length > 0}
+              hasClipboard={clipboard.length > 0}
+              onUndo={undo}
+              onRedo={redo}
+              onCut={() => {
+                handleCopy();
+                handleDelete();
+              }}
+              onCopy={handleCopy}
+              onPaste={() => handlePaste(false)}
+              onDuplicate={handleDuplicate}
+              onDelete={handleDelete}
+              onSelectAll={() => {
+                const unlocked = scene.shapes
+                  .filter((s) => !s.locked && !scene.nodeLayerMap.get(s.id)?.locked)
+                  .map((s) => s.id);
+                setSelection(unlocked);
+              }}
+              onOpenFind={() => setFindOpen(true)}
+              onAddPage={handleAddPage}
+              onInsertTextTool={() => setActiveTool('text')}
+              onInsertConnectorTool={() => setActiveTool('connector')}
+              onInsertLine={(preset) => handleInsertLineAtCenter(preset)}
+              onImportAsset={() => importAssetInputRef.current?.click()}
+              onOpenCustomShape={() => {
+                setEditingCustomShape(null);
+                setCustomShapeOpen(true);
+              }}
+              onOpenPowerTools={() => setPowerToolsOpen(true)}
+              selectedShapeCount={selectedShapes.length}
+              alignUnitCount={alignUnitCount}
+              canGroup={canGroup}
+              canUngroup={hasGroupedSelection}
+              anyLocked={anySelectedLocked}
+              onAlign={(mode) => dispatch(createAlignNodesCommand(selectedIds, mode))}
+              onDistribute={(axis) =>
+                dispatch(createDistributeNodesCommand(selectedIds, axis))
+              }
+              onSameSize={() => dispatch(createSameSizeNodesCommand(selectedIds, 'both'))}
+              onGroup={handleGroup}
+              onUngroup={handleUngroup}
+              onBringToFront={() => dispatch(createArrangeNodesCommand(selectedIds, 'front'))}
+              onSendToBack={() => dispatch(createArrangeNodesCommand(selectedIds, 'back'))}
+              onToggleLock={() =>
+                dispatch(createSetNodesLockedCommand(selectedIds, !anySelectedLocked))
+              }
+              onAutoTidy={handleAutoTidy}
+              leftOpen={leftOpen}
+              rightOpen={rightOpen}
+              showMinimap={showMinimap}
+              gridVisible={Boolean(activePage?.grid.visible)}
+              gridSnap={Boolean(activePage?.grid.snap)}
+              smartGuides={smartGuidesEnabled}
+              onZoomIn={() => handleZoomBy(1.15)}
+              onZoomOut={() => handleZoomBy(0.87)}
+              onZoomReset={() => setViewport((prev) => ({ ...prev, zoom: 1 }))}
+              onFitPage={handleFitPage}
+              onFitSelection={handleFitSelection}
+              onToggleLeft={() => setLeftOpen((v) => !v)}
+              onToggleRight={() => setRightOpen((v) => !v)}
+              onToggleMinimap={() => setShowMinimap(!showMinimap)}
+              onToggleGrid={() =>
+                activePage &&
+                dispatch(createUpdateGridCommand({ visible: !activePage.grid.visible }))
+              }
+              onToggleSnap={() =>
+                activePage &&
+                dispatch(createUpdateGridCommand({ snap: !activePage.grid.snap }))
+              }
+              onToggleGuides={() => setSmartGuidesEnabled(!smartGuidesEnabled)}
+              onCycleTheme={cycleTheme}
+              onOpenShortcuts={() => setHelpOpen(true)}
+              onOpenPalette={() => setPaletteOpen(true)}
+              onLoadBenchmark={handleLoadBenchmark}
+            />
           </div>
 
           <div className="hidden h-4 w-px shrink-0 bg-border sm:block" />
@@ -1700,25 +2033,7 @@ export const EditorShell: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1">
-          {/* File actions (ghost buttons) */}
-          <button
-            type="button"
-            onClick={() => setWelcomeOpen(true)}
-            title={t('toolbar.welcome')}
-            aria-label={t('toolbar.welcome')}
-            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
-          >
-            <Home className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleTriggerOpenFile()}
-            title={`${t('toolbar.open')} (Ctrl+O)`}
-            aria-label={t('toolbar.open')}
-            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-          </button>
+          {/* Quick Save button (shows dirty highlight; Open / Save As / Home live cleanly in File menu) */}
           <button
             type="button"
             onClick={() => void handleSaveFfd(false)}
@@ -1734,37 +2049,7 @@ export const EditorShell: React.FC = () => {
           >
             <Save className="h-3.5 w-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={() => void handleSaveFfd(true)}
-            title={t('toolbar.saveAs')}
-            aria-label="Save As"
-            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
-          >
-            <SaveAll className="h-3.5 w-3.5" />
-          </button>
 
-          <div className="mx-1 h-4 w-px bg-border" />
-
-          {/* Insert & Search */}
-          <button
-            type="button"
-            onClick={() => importAssetInputRef.current?.click()}
-            title={t('toolbar.importAsset')}
-            aria-label={t('toolbar.importAsset')}
-            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
-          >
-            <ImagePlus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setFindOpen((v) => !v)}
-            title={t('toolbar.findReplace')}
-            aria-label={t('toolbar.findReplace')}
-            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
-          >
-            <Search className="h-3.5 w-3.5" />
-          </button>
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
@@ -1807,12 +2092,12 @@ export const EditorShell: React.FC = () => {
             )}
           </button>
 
-          {/* Clean Overflow Menu (More Options) */}
+          {/* Preferences Popover (Language & UI Scale only — zero overlap with File/Help menus) */}
           <div ref={moreMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setMoreMenuOpen((v) => !v)}
-              title={t('toolbar.more')}
+              title="Preferensi (Bahasa & Skala UI)"
               aria-label={t('toolbar.more')}
               aria-expanded={moreMenuOpen}
               className={`flex h-7 w-7 items-center justify-center rounded-control transition-colors hover:bg-app ${
@@ -1825,52 +2110,10 @@ export const EditorShell: React.FC = () => {
             {moreMenuOpen && (
               <div
                 role="menu"
-                className="absolute right-0 top-9 z-40 w-56 rounded-card border border-border bg-panel p-2 text-xs shadow-dialog"
+                className="absolute right-0 top-9 z-40 w-52 rounded-card border border-border bg-panel p-2 text-xs shadow-dialog"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    setHistoryOpen(true);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left hover:bg-app"
-                >
-                  <History className="h-3.5 w-3.5 text-muted" />
-                  <span>{t('toolbar.history')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    setHelpOpen(true);
-                  }}
-                  className="flex w-full items-center justify-between rounded-control px-2.5 py-1.5 text-left hover:bg-app"
-                >
-                  <span className="flex items-center gap-2">
-                    <HelpCircle className="h-3.5 w-3.5 text-muted" />
-                    {t('toolbar.shortcuts')}
-                  </span>
-                  <span className="font-mono text-[10px] text-muted">?</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMoreMenuOpen(false);
-                    handleLoadBenchmark();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left hover:bg-app"
-                >
-                  <Zap className="h-3.5 w-3.5 text-primary" />
-                  <span>{t('toolbar.runBenchmark')}</span>
-                </button>
-
-                <div className="my-1.5 h-px bg-border" />
-
                 <div className="flex items-center justify-between px-2 py-1">
-                  <span className="flex items-center gap-1.5 text-[11px] text-muted">
+                  <span className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted">
                     <Globe className="h-3.5 w-3.5" />
                     {t('toolbar.language')}
                   </span>
@@ -1893,7 +2136,7 @@ export const EditorShell: React.FC = () => {
                 </div>
 
                 <div className="flex items-center justify-between px-2 py-1">
-                  <span className="text-[11px] text-muted">{t('toolbar.uiScale')}</span>
+                  <span className="whitespace-nowrap text-[11px] text-muted">{t('toolbar.uiScale')}</span>
                   <select
                     aria-label="UI Scale"
                     value={uiScale}
@@ -1913,9 +2156,12 @@ export const EditorShell: React.FC = () => {
           <button
             type="button"
             onClick={() => setRightOpen((v) => !v)}
-            className="flex h-7 w-7 items-center justify-center rounded-control text-muted transition-colors hover:bg-app hover:text-ink"
+            className={`flex h-7 w-7 items-center justify-center rounded-control transition-colors hover:bg-app ${
+              rightOpen ? 'text-ink' : 'text-muted hover:text-ink'
+            }`}
             title="Toggle Inspector"
             aria-label="Toggle Inspector Panel"
+            aria-pressed={rightOpen}
           >
             <PanelRight className="h-4 w-4" />
           </button>
@@ -2071,11 +2317,11 @@ export const EditorShell: React.FC = () => {
 
         <div className="mx-1.5 h-4 w-px shrink-0 bg-border" />
 
-        {/* Alignment & Distribution */}
+        {/* Object Alignment & Distribution (1 unit = vs Page, 2+ units = between objects/groups) */}
         <button
           type="button"
-          title="Align Left"
-          disabled={selectedShapes.length < 2}
+          title={alignUnitCount <= 1 ? 'Object Align Left (Terhadap Halaman)' : 'Object Align Left'}
+          disabled={selectedShapes.length < 1}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'left'))}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
@@ -2083,8 +2329,8 @@ export const EditorShell: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Align Center"
-          disabled={selectedShapes.length < 2}
+          title={alignUnitCount <= 1 ? 'Object Align Center (Terhadap Halaman)' : 'Object Align Center'}
+          disabled={selectedShapes.length < 1}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'center'))}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
@@ -2092,8 +2338,8 @@ export const EditorShell: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Align Right"
-          disabled={selectedShapes.length < 2}
+          title={alignUnitCount <= 1 ? 'Object Align Right (Terhadap Halaman)' : 'Object Align Right'}
+          disabled={selectedShapes.length < 1}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'right'))}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
@@ -2101,8 +2347,8 @@ export const EditorShell: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Align Top"
-          disabled={selectedShapes.length < 2}
+          title={alignUnitCount <= 1 ? 'Object Align Top (Terhadap Halaman)' : 'Object Align Top'}
+          disabled={selectedShapes.length < 1}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'top'))}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
@@ -2110,8 +2356,8 @@ export const EditorShell: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Align Middle"
-          disabled={selectedShapes.length < 2}
+          title={alignUnitCount <= 1 ? 'Object Align Middle (Terhadap Halaman)' : 'Object Align Middle'}
+          disabled={selectedShapes.length < 1}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'middle'))}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
@@ -2119,8 +2365,8 @@ export const EditorShell: React.FC = () => {
         </button>
         <button
           type="button"
-          title="Align Bottom"
-          disabled={selectedShapes.length < 2}
+          title={alignUnitCount <= 1 ? 'Object Align Bottom (Terhadap Halaman)' : 'Object Align Bottom'}
+          disabled={selectedShapes.length < 1}
           onClick={() => dispatch(createAlignNodesCommand(selectedIds, 'bottom'))}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
@@ -2129,7 +2375,7 @@ export const EditorShell: React.FC = () => {
         <button
           type="button"
           title="Distribute Horizontal"
-          disabled={selectedShapes.length < 3}
+          disabled={alignUnitCount < 3}
           onClick={() => dispatch(createDistributeNodesCommand(selectedIds, 'horizontal'))}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
@@ -2138,7 +2384,7 @@ export const EditorShell: React.FC = () => {
         <button
           type="button"
           title="Distribute Vertical"
-          disabled={selectedShapes.length < 3}
+          disabled={alignUnitCount < 3}
           onClick={() => dispatch(createDistributeNodesCommand(selectedIds, 'vertical'))}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-ink transition-colors hover:bg-app disabled:opacity-30"
         >
@@ -2178,15 +2424,19 @@ export const EditorShell: React.FC = () => {
 
         <div className="mx-1.5 h-4 w-px shrink-0 bg-border" />
 
-        {/* Auto-Layout, Tidy, Power Tools */}
+        {/* Auto-Layout & Tidy unified dropdown (Power Tools lives in Insert menu, Minimap in View menu) */}
         <select
           aria-label="Auto-Layout"
           value=""
           onChange={(e) => {
-            const alg = e.target.value as AutoLayoutAlgorithm | '';
-            if (alg) handleAutoLayout(alg);
+            const val = e.target.value;
+            if (val === '__tidy__') {
+              handleAutoTidy();
+            } else if (val) {
+              handleAutoLayout(val as AutoLayoutAlgorithm);
+            }
           }}
-          title="Auto-Layout (Hierarchical / Tree / Radial / Organic / Grid)"
+          title="Auto-Layout & Rapikan Konektor"
           className="h-7 shrink-0 rounded-control border border-transparent bg-app px-2 text-[11px] font-medium text-ink transition-colors hover:border-border focus:border-primary focus:outline-none"
         >
           <option value="" disabled>
@@ -2198,45 +2448,16 @@ export const EditorShell: React.FC = () => {
           <option value="radial">Radial</option>
           <option value="organic">Organic (Force)</option>
           <option value="grid">Grid</option>
+          <option value="__tidy__">Rapikan Konektor (Tidy)</option>
         </select>
-        <button
-          type="button"
-          title="Auto-Tidy Connectors"
-          onClick={handleAutoTidy}
-          className="flex h-7 shrink-0 items-center gap-1 rounded-control px-2 text-[11px] font-medium text-ink transition-colors hover:bg-app"
-        >
-          <Route className="h-3.5 w-3.5 text-primary" />
-          <span className="hidden lg:inline">Tidy</span>
-        </button>
-        <button
-          type="button"
-          title="Power Tools: Mermaid / PlantUML / .drawio / SQL / CSV"
-          onClick={() => setPowerToolsOpen(true)}
-          className="flex h-7 shrink-0 items-center gap-1 rounded-control px-2 text-[11px] font-medium text-ink transition-colors hover:bg-app"
-        >
-          <Wand2 className="h-3.5 w-3.5 text-primary" />
-          <span className="hidden xl:inline">Power Tools</span>
-        </button>
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowMinimap(!showMinimap)}
-            title="Toggle Minimap"
-            className={`flex h-7 w-7 items-center justify-center rounded-control transition-colors ${
-              showMinimap
-                ? 'bg-primary-soft text-primary'
-                : 'text-muted hover:bg-app hover:text-ink'
-            }`}
-          >
-            <MapIcon className="h-3.5 w-3.5" />
-          </button>
           <button
             type="button"
             disabled={selectedShapes.length === 0}
             onClick={handleFitSelection}
             title={t('toolbar.fitSelection')}
-            className="hidden h-7 items-center rounded-control px-2 text-[11px] font-medium text-muted transition-colors hover:bg-app hover:text-ink disabled:opacity-30 md:flex"
+            className="hidden h-7 items-center whitespace-nowrap rounded-control px-2 text-[11px] font-medium text-muted transition-colors hover:bg-app hover:text-ink disabled:opacity-30 md:flex"
           >
             {t('toolbar.fitSelection')}
           </button>
@@ -2278,11 +2499,23 @@ export const EditorShell: React.FC = () => {
         </div>
       )}
 
-      {/* Main 3-Pane Workspace (responsive drawers on narrow viewports) */}
-      <div className="relative flex min-h-0 flex-1">
-        {leftOpen && (
-          <aside
-            className="relative z-20 flex shrink-0 flex-col border-r border-border bg-panel p-2.5 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:shadow-dialog"
+      {/* Main 3-Pane Workspace (smoothly animated collapsible & resizable sidebars) */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <aside
+          aria-hidden={!leftOpen}
+          className={`relative z-20 flex shrink-0 flex-col overflow-hidden bg-panel max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:shadow-dialog ${
+            resizingSide === 'left'
+              ? ''
+              : 'transition-[width,opacity] duration-200 ease-out'
+          } ${
+            leftOpen
+              ? 'border-r border-border opacity-100'
+              : 'pointer-events-none border-r-0 opacity-0'
+          }`}
+          style={{ width: leftOpen ? leftWidth : 0 }}
+        >
+          <div
+            className="flex h-full min-h-0 shrink-0 flex-col p-2.5"
             style={{ width: leftWidth }}
           >
             <div className="mb-2.5 grid grid-cols-3 rounded-control bg-app p-0.5 text-[11px]">
@@ -2337,8 +2570,10 @@ export const EditorShell: React.FC = () => {
             ) : (
               <PagesManagerPanel doc={doc} />
             )}
+          </div>
 
-            {/* Minimalist Left Sidebar Resize Handle */}
+          {/* Minimalist Left Sidebar Resize Handle */}
+          {leftOpen && (
             <div
               role="separator"
               aria-orientation="vertical"
@@ -2346,20 +2581,20 @@ export const EditorShell: React.FC = () => {
               title="Drag untuk ubah lebar · Double-click untuk reset (240px)"
               onPointerDown={(e) => startSidebarResize('left', e)}
               onDoubleClick={() => resetSidebarWidth('left')}
-              className={`group absolute inset-y-0 -right-1 z-30 w-2 cursor-col-resize select-none ${
+              className={`group absolute inset-y-0 right-0 z-30 w-1.5 cursor-col-resize select-none ${
                 resizingSide === 'left' ? 'bg-primary/25' : ''
               }`}
             >
               <div
-                className={`mx-auto h-full w-0.5 transition-colors ${
+                className={`ml-auto h-full w-0.5 transition-colors ${
                   resizingSide === 'left'
                     ? 'bg-primary'
                     : 'bg-transparent group-hover:bg-primary/70'
                 }`}
               />
             </div>
-          </aside>
-        )}
+          )}
+        </aside>
 
         {/* Center Multi-Layer Canvas */}
         <main className="min-w-0 flex-1">
@@ -2375,13 +2610,22 @@ export const EditorShell: React.FC = () => {
           />
         </main>
 
-        {/* Right Panel (Resizable): 4-Tab Property Inspector + Telemetry */}
-        {rightOpen && (
-          <aside
-            className="relative z-20 flex shrink-0 flex-col border-l border-border bg-panel max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:shadow-dialog"
-            style={{ width: rightWidth }}
-          >
-            {/* Minimalist Right Inspector Resize Handle */}
+        {/* Right Panel (Smoothly Collapsible & Resizable): Property Inspector + Telemetry */}
+        <aside
+          aria-hidden={!rightOpen}
+          className={`relative z-20 flex shrink-0 flex-col overflow-hidden bg-panel max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:shadow-dialog ${
+            resizingSide === 'right'
+              ? ''
+              : 'transition-[width,opacity] duration-200 ease-out'
+          } ${
+            rightOpen
+              ? 'border-l border-border opacity-100'
+              : 'pointer-events-none border-l-0 opacity-0'
+          }`}
+          style={{ width: rightOpen ? rightWidth : 0 }}
+        >
+          {/* Minimalist Right Inspector Resize Handle */}
+          {rightOpen && (
             <div
               role="separator"
               aria-orientation="vertical"
@@ -2389,67 +2633,72 @@ export const EditorShell: React.FC = () => {
               title="Drag untuk ubah lebar · Double-click untuk reset (280px)"
               onPointerDown={(e) => startSidebarResize('right', e)}
               onDoubleClick={() => resetSidebarWidth('right')}
-              className={`group absolute inset-y-0 -left-1 z-30 w-2 cursor-col-resize select-none ${
+              className={`group absolute inset-y-0 left-0 z-30 w-1.5 cursor-col-resize select-none ${
                 resizingSide === 'right' ? 'bg-primary/25' : ''
               }`}
             >
               <div
-                className={`mx-auto h-full w-0.5 transition-colors ${
+                className={`mr-auto h-full w-0.5 transition-colors ${
                   resizingSide === 'right'
                     ? 'bg-primary'
                     : 'bg-transparent group-hover:bg-primary/70'
                 }`}
               />
             </div>
+          )}
 
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
-              <PropertyInspector
-                doc={doc}
-                activePage={activePage}
-                shapeMap={scene.shapeMap}
-                selectedIds={selectedIds}
-                selectedShapes={selectedShapes}
-                selectedConnector={selectedConnector}
-                selectedContainer={selectedContainer}
-              />
+          <div
+            className="flex h-full min-h-0 shrink-0 flex-col overflow-y-auto p-3"
+            style={{ width: rightWidth }}
+          >
+            <PropertyInspector
+              doc={doc}
+              activePage={activePage}
+              shapeMap={scene.shapeMap}
+              selectedIds={selectedIds}
+              selectedShapes={selectedShapes}
+              selectedConnector={selectedConnector}
+              selectedConnectors={selectedConnectors}
+              selectedContainer={selectedContainer}
+              alignUnitCount={alignUnitCount}
+            />
 
-              <div className="my-4 h-px bg-border" />
+            <div className="my-4 h-px bg-border" />
 
-              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
-                <Activity className="h-3.5 w-3.5 text-primary" />
-                {t('panels.telemetry')}
-              </div>
-              <dl className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
-                <div className="rounded-control border border-border p-1.5">
-                  <dt className="font-sans text-[10px] text-muted">{t('metrics.frameTime')}</dt>
-                  <dd className="font-semibold text-success">
-                    {telemetry.frameTimeMs.toFixed(2)} ms
-                  </dd>
-                </div>
-                <div className="rounded-control border border-border p-1.5">
-                  <dt className="font-sans text-[10px] text-muted">{t('metrics.workerRoute')}</dt>
-                  <dd className="font-semibold">
-                    {telemetry.workerRouteMs === null
-                      ? '—'
-                      : `${telemetry.workerRouteMs.toFixed(1)} ms`}
-                  </dd>
-                </div>
-                <div className="rounded-control border border-border p-1.5">
-                  <dt className="font-sans text-[10px] text-muted">{t('metrics.visibleNodes')}</dt>
-                  <dd className="font-semibold">
-                    {telemetry.visibleShapes}s/{telemetry.visibleConnectors}c
-                  </dd>
-                </div>
-                <div className="rounded-control border border-border p-1.5">
-                  <dt className="font-sans text-[10px] text-muted">{t('metrics.historyDepth')}</dt>
-                  <dd className="font-semibold">
-                    {history.past.length}/{history.maxSteps}
-                  </dd>
-                </div>
-              </dl>
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
+              <Activity className="h-3.5 w-3.5 text-primary" />
+              {t('panels.telemetry')}
             </div>
-          </aside>
-        )}
+            <dl className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+              <div className="rounded-control border border-border p-1.5">
+                <dt className="font-sans text-[10px] text-muted">{t('metrics.frameTime')}</dt>
+                <dd className="font-semibold text-success">
+                  {telemetry.frameTimeMs.toFixed(2)} ms
+                </dd>
+              </div>
+              <div className="rounded-control border border-border p-1.5">
+                <dt className="font-sans text-[10px] text-muted">{t('metrics.workerRoute')}</dt>
+                <dd className="font-semibold">
+                  {telemetry.workerRouteMs === null
+                    ? '—'
+                    : `${telemetry.workerRouteMs.toFixed(1)} ms`}
+                </dd>
+              </div>
+              <div className="rounded-control border border-border p-1.5">
+                <dt className="font-sans text-[10px] text-muted">{t('metrics.visibleNodes')}</dt>
+                <dd className="font-semibold">
+                  {telemetry.visibleShapes}s/{telemetry.visibleConnectors}c
+                </dd>
+              </div>
+              <div className="rounded-control border border-border p-1.5">
+                <dt className="font-sans text-[10px] text-muted">{t('metrics.historyDepth')}</dt>
+                <dd className="font-semibold">
+                  {history.past.length}/{history.maxSteps}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </aside>
       </div>
 
       {/* Status Bar (32px) with Inline-Rename Page Tabs, Contextual Hint & Ergonomic Zoom */}
@@ -2551,6 +2800,27 @@ export const EditorShell: React.FC = () => {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !autoSaveEnabled;
+              setAutoSaveEnabled(next);
+              showToast(next ? 'Auto-Save diaktifkan' : 'Auto-Save dinonaktifkan');
+            }}
+            title={
+              autoSaveEnabled
+                ? `Auto-Save aktif${lastAutosaveAt ? ` · Terakhir ${new Date(lastAutosaveAt).toLocaleTimeString()}` : ''} (Klik untuk nonaktifkan)`
+                : 'Auto-Save nonaktif (Klik untuk aktifkan)'
+            }
+            className={`hidden h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-[11px] transition-colors md:flex ${
+              autoSaveEnabled ? 'text-success hover:bg-app' : 'text-muted hover:bg-app hover:text-ink'
+            }`}
+          >
+            <Clock className="h-3 w-3" />
+            <span className="hidden xl:inline">
+              {autoSaveEnabled ? 'Auto-Save' : 'Auto Off'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => setSmartGuidesEnabled(!smartGuidesEnabled)}
@@ -2752,22 +3022,29 @@ export const EditorShell: React.FC = () => {
           role="dialog"
           aria-modal="true"
           aria-label="Simpan Dokumen (Save As)"
-          onClick={() => setSaveAsModalOpen(false)}
+          onClick={() => {
+            postFallbackSaveActionRef.current = null;
+            setSaveAsModalOpen(false);
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm overflow-hidden rounded-dialog border border-border bg-panel text-xs shadow-dialog"
+            className="w-full max-w-md overflow-hidden rounded-dialog border border-border bg-panel text-xs shadow-dialog"
           >
             <div className="border-b border-border px-4 py-3 text-sm font-semibold">
               Simpan Dokumen (.ffd)
             </div>
             <div className="space-y-3 p-4">
               <p className="text-[11px] leading-relaxed text-muted">
-                Browser ini tidak mendukung pemilihan folder langsung. Tentukan nama file untuk menyimpan proyek Anda:
+                {saveAsIsTauriPath
+                  ? 'Tentukan lokasi path dan nama file proyek. Penyimpanan berikutnya (Ctrl+S) akan menimpa file ini secara langsung tanpa dialog.'
+                  : 'Tentukan nama file untuk menyimpan proyek Anda. Penyimpanan berikutnya (Ctrl+S) akan langsung memakai nama file ini.'}
               </p>
               <label className="block space-y-1">
-                <span className="font-medium text-muted">Nama File</span>
+                <span className="font-medium text-muted">
+                  {saveAsIsTauriPath ? 'Lokasi & Nama File (.ffd)' : 'Nama File'}
+                </span>
                 <input
                   autoFocus
                   type="text"
@@ -2778,6 +3055,7 @@ export const EditorShell: React.FC = () => {
                       e.preventDefault();
                       void handleConfirmFallbackSaveAs();
                     } else if (e.key === 'Escape') {
+                      postFallbackSaveActionRef.current = null;
                       setSaveAsModalOpen(false);
                     }
                   }}
@@ -2789,7 +3067,10 @@ export const EditorShell: React.FC = () => {
             <div className="flex justify-end gap-2 border-t border-border bg-app/50 px-4 py-2.5">
               <button
                 type="button"
-                onClick={() => setSaveAsModalOpen(false)}
+                onClick={() => {
+                  postFallbackSaveActionRef.current = null;
+                  setSaveAsModalOpen(false);
+                }}
                 className="h-8 rounded-control px-3 text-xs text-muted hover:bg-primary-soft hover:text-ink"
               >
                 Batal
@@ -2801,6 +3082,52 @@ export const EditorShell: React.FC = () => {
               >
                 <Save className="h-3.5 w-3.5" />
                 Simpan File
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {pendingCloseAction && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Perubahan Belum Disimpan"
+          onClick={() => setPendingCloseAction(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-dialog border border-border bg-panel text-xs shadow-dialog"
+          >
+            <div className="flex items-center gap-2.5 border-b border-border px-4 py-3 text-sm font-semibold">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+              <span>Simpan perubahan pada &ldquo;{doc.title}&rdquo;?</span>
+            </div>
+            <div className="p-4 text-[12px] leading-relaxed text-muted">
+              Dokumen ini memiliki perubahan yang belum disimpan. Jika Anda melanjutkan tanpa menyimpan, perubahan terakhir Anda akan hilang.
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-app/50 px-4 py-2.5">
+              <button
+                type="button"
+                onClick={() => setPendingCloseAction(null)}
+                className="h-8 rounded-control px-3 text-xs text-muted hover:bg-panel hover:text-ink"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDiscardAndContinue()}
+                className="h-8 rounded-control border border-danger/35 bg-danger/10 px-3 text-xs font-medium text-danger hover:bg-danger/20"
+              >
+                Abaikan Perubahan
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmSaveAndContinue()}
+                className="flex h-8 items-center gap-1.5 rounded-control bg-primary px-3.5 text-xs font-medium text-white hover:opacity-90"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Simpan &amp; Lanjutkan
               </button>
             </div>
           </div>

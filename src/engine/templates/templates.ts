@@ -538,4 +538,60 @@ export const STARTER_TEMPLATES: TemplateDefinition[] = [
       ]);
     },
   },
+
+  // 11. UML 2.5 Activity Diagram — Alur Pemrosesan Pesanan
+  {
+    id: 'uml-activity-order',
+    nameId: 'UML Activity Diagram (Pesanan)',
+    nameEn: 'UML Activity Diagram (Order)',
+    category: 'UML',
+    mode: 'uml-activity',
+    descriptionId:
+      'Alur aktivitas standar UML 2.5 lengkap dengan Initial, Decision, Fork/Join paralel, Send Signal, dan Activity Final.',
+    descriptionEn:
+      'Standard UML 2.5 activity workflow with Initial, Decision, parallel Fork/Join bars, Send Signal, and Activity Final.',
+    build: () => {
+      const start = createShapeNodeFromDefinition('act-initial', 'act-start', 440, 80);
+      const recv = createShapeNodeFromDefinition('act-action', 'act-recv', 440, 170);
+      recv.text = { ...recv.text, content: 'Terima Pesanan' };
+      const dec = createShapeNodeFromDefinition('act-decision', 'act-dec', 440, 265);
+      const fork = createShapeNodeFromDefinition('act-fork-h', 'act-fork', 440, 350);
+      const bill = createShapeNodeFromDefinition('act-action', 'act-bill', 310, 435);
+      bill.text = { ...bill.text, content: 'Proses Pembayaran' };
+      const ship = createShapeNodeFromDefinition('act-action', 'act-ship', 570, 435);
+      ship.text = { ...ship.text, content: 'Siapkan Pengiriman' };
+      const join = createShapeNodeFromDefinition('act-fork-h', 'act-join', 440, 520);
+      const notify = createShapeNodeFromDefinition('act-send-signal', 'act-sig', 440, 600);
+      notify.text = { ...notify.text, content: 'Kirim Resi' };
+      const end = createShapeNodeFromDefinition('act-final', 'act-end', 440, 685);
+      const reject = createShapeNodeFromDefinition('act-flow-final', 'act-rej', 640, 265);
+
+      return wrapTemplate('UML Activity Diagram', 'uml-activity', [
+        start,
+        recv,
+        dec,
+        fork,
+        bill,
+        ship,
+        join,
+        notify,
+        end,
+        reject,
+        makeConn('ac1', 'act-start', 's', 'act-recv', 'n'),
+        makeConn('ac2', 'act-recv', 's', 'act-dec', 'n'),
+        makeConn('ac3', 'act-dec', 's', 'act-fork', 'n', {
+          labels: [{ id: 'al1', text: '[Valid]', t: 0.5, background: true }],
+        }),
+        makeConn('ac4', 'act-dec', 'e', 'act-rej', 'w', {
+          labels: [{ id: 'al2', text: '[Invalid]', t: 0.5, background: true }],
+        }),
+        makeConn('ac5', 'act-fork', 's1', 'act-bill', 'n'),
+        makeConn('ac6', 'act-fork', 's2', 'act-ship', 'n'),
+        makeConn('ac7', 'act-bill', 's', 'act-join', 'n1'),
+        makeConn('ac8', 'act-ship', 's', 'act-join', 'n2'),
+        makeConn('ac9', 'act-join', 's', 'act-sig', 'n'),
+        makeConn('ac10', 'act-sig', 's', 'act-end', 'n'),
+      ]);
+    },
+  },
 ];

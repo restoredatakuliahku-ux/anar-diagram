@@ -6,10 +6,11 @@ import {
   getDiagramModeConfig,
   getShapeDefinition,
   searchShapes,
+  type ContainerDefinition,
   type ShapeCategory,
   type ShapeDefinition,
 } from '@/engine/shapes/shapeRegistry';
-import type { ContainerNode, CustomShapeRecord, DiagramMode } from '@/core/model/types';
+import type { CustomShapeRecord, DiagramMode } from '@/core/model/types';
 import {
   useEditorStore,
   type LibraryDragState,
@@ -19,7 +20,7 @@ import {
 export interface ShapeLibraryPanelProps {
   diagramMode?: DiagramMode;
   onInsertAtCenter: (shapeType: string) => void;
-  onInsertContainerAtCenter: (containerType: ContainerNode['containerType']) => void;
+  onInsertContainerAtCenter: (containerPreset: string) => void;
   onInsertLineAtCenter?: (preset: StandaloneLinePreset) => void;
   onOpenCustomShapeEditor?: () => void;
   onEditCustomShape?: (
@@ -46,12 +47,47 @@ const STANDALONE_LINE_ITEMS: Array<{
 const CATEGORY_LABELS: Record<ShapeCategory, string> = {
   general: 'library.general',
   flowchart: 'library.flowchart',
+  activity: 'library.activity',
   uml: 'library.uml',
   erd: 'library.erd',
   network: 'library.network',
   bpmn: 'library.bpmn',
   'c4-cloud': 'library.c4Cloud',
   wireframe: 'library.wireframe',
+};
+
+const ContainerThumb: React.FC<{ def: ContainerDefinition }> = ({ def }) => {
+  const stroke = def.defaultStyle.stroke ?? '#4F46E5';
+  if (def.presetId === 'swimlane-horizontal') {
+    return (
+      <svg viewBox="0 0 44 28" className="pointer-events-none h-7 w-11 shrink-0 select-none">
+        <rect x="2" y="2" width="40" height="24" rx="2" fill="#FFFFFF" stroke={stroke} strokeWidth="1.4" />
+        <rect x="2" y="2" width="9" height="24" fill={`${stroke}1F`} stroke={stroke} strokeWidth="1" />
+        <line x1="2" y1="10" x2="42" y2="10" stroke={stroke} strokeWidth="1" />
+        <line x1="2" y1="18" x2="42" y2="18" stroke={stroke} strokeWidth="1" />
+      </svg>
+    );
+  }
+  if (def.presetId === 'swimlane-vertical') {
+    return (
+      <svg viewBox="0 0 44 28" className="pointer-events-none h-7 w-11 shrink-0 select-none">
+        <rect x="2" y="2" width="40" height="24" rx="2" fill="#FFFFFF" stroke={stroke} strokeWidth="1.4" />
+        <rect x="2" y="2" width="40" height="7" fill={`${stroke}1F`} stroke={stroke} strokeWidth="1" />
+        <line x1="15.3" y1="2" x2="15.3" y2="26" stroke={stroke} strokeWidth="1" />
+        <line x1="28.6" y1="2" x2="28.6" y2="26" stroke={stroke} strokeWidth="1" />
+      </svg>
+    );
+  }
+  if (def.presetId === 'uml-boundary') {
+    return (
+      <svg viewBox="0 0 44 28" className="pointer-events-none h-7 w-11 shrink-0 select-none">
+        <rect x="4" y="2" width="36" height="24" rx="3" fill={`${stroke}12`} stroke={stroke} strokeWidth="1.4" />
+        <line x1="4" y1="9" x2="40" y2="9" stroke={stroke} strokeWidth="1" />
+        <ellipse cx="22" cy="17.5" rx="9" ry="4" fill="none" stroke={stroke} strokeWidth="1" strokeDasharray="2 1.5" />
+      </svg>
+    );
+  }
+  return <Box className="pointer-events-none h-5 w-5 text-primary/80" />;
 };
 
 const ShapeThumb: React.FC<{ def: ShapeDefinition }> = ({ def }) => {
@@ -488,10 +524,19 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
           </div>
         )}
 
-        {/* Categories ordered by active Diagram Mode */}
+        {/* Categories ordered by active Diagram Mode (including domain-matched containers like Use Case Boundary & Activity Swimlanes) */}
         {orderedCategories.map((catId) => {
           const items = builtinFiltered.filter((d) => d.category === catId);
-          if (items.length === 0) return null;
+          const q = query.trim().toLowerCase();
+          const catContainers = CONTAINER_DEFINITIONS.filter((c) => {
+            if (!c.categories?.includes(catId)) return false;
+            if (!q) return true;
+            return `${c.presetId} ${c.containerType} ${c.labelId} ${c.labelEn} ${c.searchKeywords ?? ''}`
+              .toLowerCase()
+              .includes(q);
+          });
+          const totalCount = items.length + catContainers.length;
+          if (totalCount === 0) return null;
           const isCollapsed = Boolean(collapsed[catId]) && !query.trim();
           return (
             <div key={catId}>
@@ -505,67 +550,108 @@ export const ShapeLibraryPanel: React.FC<ShapeLibraryPanelProps> = ({
                 ) : (
                   <ChevronDown className="h-3.5 w-3.5" />
                 )}
-                {t(CATEGORY_LABELS[catId])} ({items.length})
+                {t(CATEGORY_LABELS[catId])} ({totalCount})
               </button>
               {!isCollapsed && (
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
                   {items.map(renderCard)}
+                  {catContainers.map((c) => {
+                    const label = lang === 'id' ? c.labelId : c.labelEn;
+                    const isPlacingCont =
+                      activeTool === 'place' && placingContainerType === c.presetId;
+                    return (
+                      <div
+                        key={c.presetId}
+                        onPointerDown={(e) =>
+                          startPointerDrag('container', c.presetId, label, e)
+                        }
+                        onClick={() => {
+                          if (didPointerDragRef.current) return;
+                          startPlacingContainer(c.presetId);
+                        }}
+                        onDoubleClick={() => onInsertContainerAtCenter(c.presetId)}
+                        title={`${label} — Drag, Click, or Double-click`}
+                        className={`flex select-none cursor-grab flex-col items-center gap-1 rounded-control border border-dashed p-1.5 text-center transition-all active:scale-[0.98] active:cursor-grabbing ${
+                          isPlacingCont
+                            ? 'border-primary bg-primary-soft text-primary shadow-sm'
+                            : 'border-border hover:border-primary/70 hover:bg-primary-soft/50 hover:shadow-sm'
+                        }`}
+                      >
+                        <ContainerThumb def={c} />
+                        <span className="pointer-events-none w-full truncate text-[11px] leading-tight">
+                          {label}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
           );
         })}
 
-        {/* Containers (Package, Boundary, Sequence Fragment, Subnet, Frame) */}
-        {!query.trim() && (
-          <div>
-            <button
-              type="button"
-              onClick={() => toggleSection('containers')}
-              className="mb-1.5 flex w-full items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-muted hover:text-ink"
-            >
-              {collapsed.containers ? (
-                <ChevronRight className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" />
+        {/* General Containers (Package, Sequence Fragment, Subnet, Frame) — searchable */}
+        {(() => {
+          const q = query.trim().toLowerCase();
+          const generalContainers = CONTAINER_DEFINITIONS.filter((c) => {
+            if (c.categories && c.categories.length > 0) return false;
+            if (!q) return true;
+            return `${c.presetId} ${c.containerType} ${c.labelId} ${c.labelEn} ${c.searchKeywords ?? ''}`
+              .toLowerCase()
+              .includes(q);
+          });
+          if (generalContainers.length === 0) return null;
+          const isCollapsed = Boolean(collapsed.containers) && !q;
+          return (
+            <div>
+              <button
+                type="button"
+                onClick={() => toggleSection('containers')}
+                className="mb-1.5 flex w-full items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-muted hover:text-ink"
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+                {t('library.containers')} ({generalContainers.length})
+              </button>
+              {!isCollapsed && (
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
+                  {generalContainers.map((c) => {
+                    const label = lang === 'id' ? c.labelId : c.labelEn;
+                    const isPlacingCont =
+                      activeTool === 'place' && placingContainerType === c.presetId;
+                    return (
+                      <div
+                        key={c.presetId}
+                        onPointerDown={(e) =>
+                          startPointerDrag('container', c.presetId, label, e)
+                        }
+                        onClick={() => {
+                          if (didPointerDragRef.current) return;
+                          startPlacingContainer(c.presetId);
+                        }}
+                        onDoubleClick={() => onInsertContainerAtCenter(c.presetId)}
+                        title={`${label} — Drag, Click, or Double-click`}
+                        className={`flex select-none cursor-grab flex-col items-center gap-1 rounded-control border border-dashed p-1.5 text-center transition-all active:scale-[0.98] active:cursor-grabbing ${
+                          isPlacingCont
+                            ? 'border-primary bg-primary-soft text-primary shadow-sm'
+                            : 'border-border hover:border-primary/70 hover:bg-primary-soft/50 hover:shadow-sm'
+                        }`}
+                      >
+                        <ContainerThumb def={c} />
+                        <span className="pointer-events-none w-full truncate text-[11px] leading-tight">
+                          {label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
-              {t('library.containers')} ({CONTAINER_DEFINITIONS.length})
-            </button>
-            {!collapsed.containers && (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
-                {CONTAINER_DEFINITIONS.map((c) => {
-                  const label = lang === 'id' ? c.labelId : c.labelEn;
-                  const isPlacingCont =
-                    activeTool === 'place' && placingContainerType === c.containerType;
-                  return (
-                    <div
-                      key={c.containerType}
-                      onPointerDown={(e) =>
-                        startPointerDrag('container', c.containerType, label, e)
-                      }
-                      onClick={() => {
-                        if (didPointerDragRef.current) return;
-                        startPlacingContainer(c.containerType);
-                      }}
-                      onDoubleClick={() => onInsertContainerAtCenter(c.containerType)}
-                      title={`${label} — Drag, Click, or Double-click`}
-                      className={`flex select-none cursor-grab flex-col items-center gap-1 rounded-control border border-dashed p-1.5 text-center transition-all active:scale-[0.98] active:cursor-grabbing ${
-                        isPlacingCont
-                          ? 'border-primary bg-primary-soft text-primary shadow-sm'
-                          : 'border-border hover:border-primary/70 hover:bg-primary-soft/50 hover:shadow-sm'
-                      }`}
-                    >
-                      <Box className="pointer-events-none h-5 w-5 text-primary/80" />
-                      <span className="pointer-events-none w-full truncate text-[11px] leading-tight">
-                        {label}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Cross-OS Floating Live Shape Preview (clean, zero heavy shadow halo) */}

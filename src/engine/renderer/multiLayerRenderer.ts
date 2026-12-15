@@ -72,6 +72,7 @@ export interface ContentRenderTelemetry {
 export interface OverlayRenderState {
   selectedIds: string[];
   hoveredId: string | null;
+  hoveredGroupId?: string | null;
   activeTool: string;
   marquee: Rect | null;
   draftConnector: DraftConnectorState | null;
@@ -1461,6 +1462,45 @@ export function renderOverlayLayer(
     }
   }
 
+  // 1b. Group Area Hover outline (shows full draggable Group card when hovering empty space inside a Group)
+  if (overlay.hoveredGroupId) {
+    const hoveredGroup = scene.groups.find((g) => g.id === overlay.hoveredGroupId);
+    if (hoveredGroup && hoveredGroup.childIds.length > 0) {
+      const alreadyFullySelected = hoveredGroup.childIds.every((cid) =>
+        selectedSet.has(cid)
+      );
+      if (!alreadyFullySelected) {
+        const groupShapes = hoveredGroup.childIds
+          .map((cid) => scene.shapeMap.get(cid))
+          .filter((s): s is ShapeNode => Boolean(s));
+        const groupRot = hoveredGroup.rotation ?? 0;
+        const gBounds = computeOrientedBounds(groupShapes, groupRot);
+        if (gBounds) {
+          const cScreen = worldToScreen(
+            { x: gBounds.x + gBounds.w / 2, y: gBounds.y + gBounds.h / 2 },
+            viewport
+          );
+          const gw = gBounds.w * viewport.zoom;
+          const gh = gBounds.h * viewport.zoom;
+          ctx.save();
+          ctx.translate(cScreen.x, cScreen.y);
+          if (groupRot) ctx.rotate(degToRad(groupRot));
+          ctx.fillStyle = isDarkUi
+            ? 'rgba(129, 140, 248, 0.07)'
+            : 'rgba(79, 70, 229, 0.045)';
+          ctx.fillRect(-gw / 2, -gh / 2, gw, gh);
+          ctx.strokeStyle = primary;
+          ctx.globalAlpha = 0.65;
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([5, 4]);
+          ctx.strokeRect(-gw / 2, -gh / 2, gw, gh);
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+      }
+    }
+  }
+
   // 2. Selected shapes & selected connectors
   const selectedShapes: ShapeNode[] = [];
   const selectedConnectors: ConnectorNode[] = [];
@@ -1588,6 +1628,12 @@ export function renderOverlayLayer(
       ctx.save();
       ctx.translate(centerScreen.x, centerScreen.y);
       if (frameRotation) ctx.rotate(degToRad(frameRotation));
+      if (isGrouped) {
+        ctx.fillStyle = isDarkUi
+          ? 'rgba(129, 140, 248, 0.05)'
+          : 'rgba(79, 70, 229, 0.03)';
+        ctx.fillRect(-mw / 2, -mh / 2, mw, mh);
+      }
       ctx.strokeStyle = primary;
       ctx.lineWidth = 1.5;
       if (isGrouped) {

@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import type {
   ConnectorEndpoint,
-  ContainerNode,
   DiagramNode,
   NodeStyle,
   Point,
@@ -16,6 +15,43 @@ import type {
 export type EditorTool = 'select' | 'pan' | 'connector' | 'line' | 'place' | 'text';
 export type UiThemeMode = 'light' | 'dark' | 'system';
 export type StandaloneLinePreset = 'solid' | 'arrow' | 'dashed';
+export type AutoSaveIntervalSec = 15 | 30 | 60 | 120;
+
+const AUTOSAVE_PREFS_KEY = 'nodo_autosave_prefs_v1';
+
+function readStoredAutoSavePrefs(): { enabled: boolean; intervalSec: AutoSaveIntervalSec } {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { enabled: true, intervalSec: 30 };
+    }
+    const raw = window.localStorage.getItem(AUTOSAVE_PREFS_KEY);
+    if (!raw) return { enabled: true, intervalSec: 30 };
+    const parsed = JSON.parse(raw) as { enabled?: unknown; intervalSec?: unknown };
+    const validIntervals: AutoSaveIntervalSec[] = [15, 30, 60, 120];
+    const interval = validIntervals.includes(parsed.intervalSec as AutoSaveIntervalSec)
+      ? (parsed.intervalSec as AutoSaveIntervalSec)
+      : 30;
+    return {
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+      intervalSec: interval,
+    };
+  } catch {
+    return { enabled: true, intervalSec: 30 };
+  }
+}
+
+function writeStoredAutoSavePrefs(enabled: boolean, intervalSec: AutoSaveIntervalSec): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        AUTOSAVE_PREFS_KEY,
+        JSON.stringify({ enabled, intervalSec })
+      );
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export interface LibraryDragState {
   kind: 'shape' | 'container' | 'line';
@@ -43,7 +79,7 @@ export interface EditorStoreState {
   hoveredId: string | null;
   activeTool: EditorTool;
   placingShapeType: string | null;
-  placingContainerType: ContainerNode['containerType'] | null;
+  placingContainerType: string | null;
   placingLinePreset: StandaloneLinePreset | null;
   libraryDrag: LibraryDragState | null;
   favoriteShapes: string[];
@@ -60,6 +96,8 @@ export interface EditorStoreState {
   uiThemeMode: UiThemeMode;
   uiScale: number;
   showMinimap: boolean;
+  autoSaveEnabled: boolean;
+  autoSaveIntervalSec: AutoSaveIntervalSec;
   toastMessage: string | null;
   contextMenu: ContextMenuState | null;
   clipboard: DiagramNode[];
@@ -73,7 +111,7 @@ export interface EditorStoreState {
   setHoveredId: (id: string | null) => void;
   setActiveTool: (tool: EditorTool) => void;
   startPlacingShape: (shapeType: string) => void;
-  startPlacingContainer: (containerType: ContainerNode['containerType']) => void;
+  startPlacingContainer: (containerPreset: string) => void;
   startPlacingLine: (preset: StandaloneLinePreset) => void;
   setLibraryDrag: (drag: LibraryDragState | null) => void;
   toggleFavoriteShape: (shapeType: string) => void;
@@ -94,6 +132,8 @@ export interface EditorStoreState {
   setUiThemeMode: (mode: UiThemeMode) => void;
   setUiScale: (scale: number) => void;
   setShowMinimap: (show: boolean) => void;
+  setAutoSaveEnabled: (enabled: boolean) => void;
+  setAutoSaveIntervalSec: (sec: AutoSaveIntervalSec) => void;
   showToast: (msg: string) => void;
   setContextMenu: (menu: ContextMenuState | null) => void;
   setClipboard: (nodes: DiagramNode[]) => void;
@@ -123,6 +163,8 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
   uiThemeMode: 'light',
   uiScale: 1,
   showMinimap: true,
+  autoSaveEnabled: readStoredAutoSavePrefs().enabled,
+  autoSaveIntervalSec: readStoredAutoSavePrefs().intervalSec,
   toastMessage: null,
   contextMenu: null,
   clipboard: [],
@@ -194,6 +236,14 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
   setUiThemeMode: (uiThemeMode) => set({ uiThemeMode }),
   setUiScale: (uiScale) => set({ uiScale }),
   setShowMinimap: (showMinimap) => set({ showMinimap }),
+  setAutoSaveEnabled: (autoSaveEnabled) => {
+    writeStoredAutoSavePrefs(autoSaveEnabled, get().autoSaveIntervalSec);
+    set({ autoSaveEnabled });
+  },
+  setAutoSaveIntervalSec: (autoSaveIntervalSec) => {
+    writeStoredAutoSavePrefs(get().autoSaveEnabled, autoSaveIntervalSec);
+    set({ autoSaveIntervalSec });
+  },
   showToast: (toastMessage) => {
     set({ toastMessage });
     window.setTimeout(() => {

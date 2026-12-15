@@ -3,6 +3,7 @@ export const FFD_SCHEMA_VERSION = '1.0.0' as const;
 export type DiagramMode =
   | 'general'
   | 'flowchart'
+  | 'uml-activity'
   | 'uml-class'
   | 'uml-sequence'
   | 'uml-usecase'
@@ -354,7 +355,7 @@ export function createBlankDocument(title = 'Untitled Diagram'): FlowForgeDocume
     meta: {
       createdAt: now,
       updatedAt: now,
-      appVersion: '1.4.0',
+      appVersion: '1.5.0',
     },
   };
 }

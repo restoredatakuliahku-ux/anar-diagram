@@ -8,7 +8,7 @@ import {
 import type {
   ConnectorEndpoint,
   ConnectorNode,
-  ContainerNode,
+  GroupNode,
   Point,
   Rect,
   ShapeNode,
@@ -80,6 +80,7 @@ import {
   mergeRects,
   normalizeAngle,
   radToDeg,
+  rectContainsPoint,
   rotatePointAround,
   screenToWorld,
   snapValue,
@@ -388,6 +389,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     bounds: Rect;
     rotationDeg: number;
   } | null>(null);
+  const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
   const [assetTick, setAssetTick] = useState(0);
   const cursorWorldRef = useRef<Point | null>(null);
   const dragRef = useRef<DragSession | null>(null);
@@ -400,19 +402,31 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    const update = () => {
+    let rafId: number | null = null;
+    const applySize = () => {
+      rafId = null;
       const rect = el.getBoundingClientRect();
       const next = {
         width: Math.max(1, Math.floor(rect.width)),
         height: Math.max(1, Math.floor(rect.height)),
       };
-      setSize(next);
+      setSize((prev) =>
+        prev.width === next.width && prev.height === next.height ? prev : next
+      );
       onViewportContainerSize?.(next);
     };
-    update();
-    const ro = new ResizeObserver(update);
+    const schedule = () => {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(applySize);
+      }
+    };
+    applySize();
+    const ro = new ResizeObserver(schedule);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [onViewportContainerSize]);
 
   useEffect(() => {
@@ -502,6 +516,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       {
         selectedIds,
         hoveredId,
+        hoveredGroupId,
         activeTool,
         marquee,
         draftConnector,
@@ -520,6 +535,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     viewport,
     selectedIds,
     hoveredId,
+    hoveredGroupId,
     activeTool,
     marquee,
     draftConnector,
@@ -611,6 +627,37 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
     [scene.connectors, scene.shapeMap, routedWaypoints, viewport.zoom]
   );
 
+  const hitTestGroupArea = useCallback(
+    (worldPt: Point): GroupNode | null => {
+      let best: GroupNode | null = null;
+      let bestArea = Infinity;
+      for (const group of scene.groups) {
+        if (group.childIds.length === 0) continue;
+        const shapes = group.childIds
+          .map((cid) => scene.shapeMap.get(cid))
+          .filter((s): s is ShapeNode => Boolean(s));
+        if (shapes.length === 0) continue;
+        const rot = group.rotation ?? 0;
+        const bounds = computeOrientedBounds(shapes, rot);
+        if (!bounds) continue;
+        const center: Point = {
+          x: bounds.x + bounds.w / 2,
+          y: bounds.y + bounds.h / 2,
+        };
+        const localPt = rot ? rotatePointAround(worldPt, center, -rot) : worldPt;
+        if (rectContainsPoint(bounds, localPt)) {
+          const area = bounds.w * bounds.h;
+          if (area < bestArea) {
+            bestArea = area;
+            best = group;
+          }
+        }
+      }
+      return best;
+    },
+    [scene.groups, scene.shapeMap]
+  );
+
   const resolveDropTarget = useCallback(
     (worldPt: Point, ignoreConnId?: string): { endpoint: ConnectorEndpoint; snapPoint: Point; shapeId?: string; portId?: string } => {
       const shape = hitTestTopShape(worldPt, 10);
@@ -675,12 +722,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       if (kind === 'container') {
         const id = genId('cont');
-        const cont = createContainerNodeFromDefinition(
-          itemType as ContainerNode['containerType'],
-          id,
-          wx,
-          wy
-        );
+        const cont = createContainerNodeFromDefinition(itemType, id, wx, wy);
         dispatch(createAddContainerCommand(cont));
         selectOnly(id);
         return;
@@ -813,12 +855,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
       if (containerType) {
         const id = genId('cont');
-        const cont = createContainerNodeFromDefinition(
-          containerType as ContainerNode['containerType'],
-          id,
-          wx,
-          wy
-        );
+        const cont = createContainerNodeFromDefinition(containerType, id, wx, wy);
         dispatch(createAddContainerCommand(cont));
         selectOnly(id);
         return;
@@ -1604,6 +1641,43 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         return;
       }
 
+      // 6a. Check Group Area click/drag (clicking empty space inside a Group's bounding box selects & moves the entire Group)
+      const hitGroup = hitTestGroupArea(world);
+      if (hitGroup) {
+        const groupMembers = expandSelectionWithGroups(doc, hitGroup.childIds);
+        let nextSelection: string[];
+        if (e.shiftKey) {
+          const allSelected = groupMembers.every((id) => selectedIds.includes(id));
+          nextSelection = allSelected
+            ? selectedIds.filter((id) => !groupMembers.includes(id))
+            : Array.from(new Set([...selectedIds, ...groupMembers]));
+          setSelection(nextSelection);
+          return;
+        } else if (groupMembers.every((id) => selectedIds.includes(id))) {
+          nextSelection = expandSelectionWithGroups(doc, selectedIds);
+        } else {
+          nextSelection = groupMembers;
+          setSelection(nextSelection);
+        }
+
+        const movableShapes = nextSelection
+          .map((id) => scene.shapeMap.get(id))
+          .filter((s): s is ShapeNode => Boolean(s && !s.locked));
+        const merged = mergeRects(movableShapes.map((s) => getShapeAABB(s)));
+        if (merged) {
+          dragRef.current = {
+            kind: 'move',
+            coalesceKey: `move-${Date.now()}`,
+            startWorld: world,
+            initialBounds: merged,
+            lastAppliedDelta: { x: 0, y: 0 },
+            nodeIds: nextSelection,
+          };
+          setCursorStyle('move');
+        }
+        return;
+      }
+
       // 6b. Check selected container corner resize handles
       if (selectedIds.length === 1) {
         const selCont = scene.containerMap.get(selectedIds[0]);
@@ -1691,6 +1765,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       doc,
       setSelection,
       hitTestTopConnector,
+      hitTestGroupArea,
       openInlineEditor,
       clearSelection,
       setMarquee,
@@ -1789,6 +1864,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
 
         const hitShape = hitTestTopShape(world, 8);
         if (hitShape) {
+          setHoveredGroupId(null);
           setHoveredId(hitShape.id);
           const isSelected = selectedIds.includes(hitShape.id);
           const hitPort = !isSelected && hitTestShapePort(world, hitShape, viewport.zoom, 10);
@@ -1801,14 +1877,24 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
         if (hoveredId) {
           const prevShape = scene.shapeMap.get(hoveredId);
           if (prevShape && hitTestQuickCreateHandle(world, prevShape, viewport.zoom, 12)) {
+            setHoveredGroupId(null);
             setCursorStyle('crosshair');
             return;
           }
         }
 
         const hitConn = hitTestTopConnector(world);
-        setHoveredId(hitConn?.id ?? null);
-        setCursorStyle(hitConn ? 'pointer' : 'default');
+        if (hitConn) {
+          setHoveredGroupId(null);
+          setHoveredId(hitConn.id);
+          setCursorStyle('pointer');
+          return;
+        }
+
+        const hitGroup = hitTestGroupArea(world);
+        setHoveredId(null);
+        setHoveredGroupId(hitGroup?.id ?? null);
+        setCursorStyle(hitGroup ? 'move' : 'default');
         return;
       }
 
@@ -2195,6 +2281,7 @@ export const CanvasWorkspace: React.FC<CanvasWorkspaceProps> = ({
       hitTestTopShape,
       hoveredId,
       hitTestTopConnector,
+      hitTestGroupArea,
       setHoveredId,
       setViewport,
       resolveDropTarget,

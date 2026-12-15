@@ -125,6 +125,53 @@ export function createUpdateConnectorCommand(
   };
 }
 
+/**
+ * Batch-updates multiple connectors (e.g. inside a Group or Multi-Selection) in one Undo step.
+ */
+export function createUpdateConnectorsCommand(
+  connectorIds: string[],
+  patch: ConnectorPatch,
+  coalesceKey?: string
+): DocumentCommand {
+  const idSet = new Set(connectorIds);
+  return {
+    type: 'connectors.batchUpdate',
+    label: 'Update connectors',
+    coalesceKey,
+    apply(draft) {
+      if (idSet.size === 0) return;
+      const page =
+        draft.pages.find((p) => p.id === draft.activePageId) ?? draft.pages[0];
+      if (!page) return;
+      for (const layer of page.layers) {
+        if (layer.locked) continue;
+        for (const node of layer.nodes) {
+          if (node.kind !== 'connector' || node.locked || !idSet.has(node.id)) {
+            continue;
+          }
+          if (patch.from !== undefined) node.from = patch.from;
+          if (patch.to !== undefined) node.to = patch.to;
+          if (patch.routing !== undefined) {
+            const routingChanged = node.routing !== patch.routing;
+            node.routing = patch.routing;
+            if (routingChanged && patch.waypoints === undefined && patch.routing !== 'free') {
+              node.waypoints = [];
+            }
+          }
+          if (patch.waypoints !== undefined) node.waypoints = patch.waypoints;
+          if (patch.jumpStyle !== undefined) node.jumpStyle = patch.jumpStyle;
+          if (patch.arrowStart !== undefined) node.arrowStart = patch.arrowStart;
+          if (patch.arrowEnd !== undefined) node.arrowEnd = patch.arrowEnd;
+          if (patch.labels !== undefined) node.labels = patch.labels;
+          if (patch.style !== undefined) {
+            node.style = { ...node.style, ...patch.style };
+          }
+        }
+      }
+    },
+  };
+}
+
 export function createSwapConnectorArrowsCommand(
   connectorId: string
 ): DocumentCommand {

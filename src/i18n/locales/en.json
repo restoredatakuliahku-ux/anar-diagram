@@ -1,7 +1,7 @@
 {
   "app": {
     "name": "Nodo",
-    "phaseBadge": "v1.4.0"
+    "phaseBadge": "v1.5.0"
   },
   "toolbar": {
     "select": "Select (V)",
@@ -47,6 +47,7 @@
     "favorites": "Favorites",
     "general": "General",
     "flowchart": "Flowchart",
+    "activity": "Activity Diagram",
     "uml": "UML",
     "erd": "ERD",
     "network": "Network",

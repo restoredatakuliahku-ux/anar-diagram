@@ -26,6 +26,7 @@ import {
 export type ShapeCategory =
   | 'general'
   | 'flowchart'
+  | 'activity'
   | 'uml'
   | 'erd'
   | 'network'
@@ -1227,6 +1228,315 @@ export const SHAPE_DEFINITIONS: ShapeDefinition[] = [
     createPorts: createDefaultPorts,
     buildIR: (w, h, r) => ({ outline: roundedRectPath(w, h, r ?? 6) }),
   },
+
+  // --- UML 2.5 ACTIVITY DIAGRAM (11 shapes) ---
+  {
+    type: 'act-initial',
+    category: 'activity',
+    labelId: 'Initial Node (Mulai)',
+    labelEn: 'Initial Node',
+    defaultW: 34,
+    defaultH: 34,
+    defaultText: '',
+    defaultStyle: {
+      fill: '#1E293B',
+      fillType: 'solid',
+      stroke: '#0F172A',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      opacity: 1,
+    },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h) => ({ outline: ellipsePath(w, h) }),
+  },
+  {
+    type: 'act-action',
+    category: 'activity',
+    labelId: 'Action / Aktivitas',
+    labelEn: 'Action',
+    defaultW: 150,
+    defaultH: 54,
+    defaultText: 'Action',
+    defaultStyle: {
+      fill: '#EFF6FF',
+      fillType: 'solid',
+      stroke: '#2563EB',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      opacity: 1,
+      cornerRadius: 18,
+    },
+    createPorts: createEightPorts,
+    buildIR: (w, h, r) => ({ outline: roundedRectPath(w, h, r ?? 18) }),
+  },
+  {
+    type: 'act-decision',
+    category: 'activity',
+    labelId: 'Decision / Merge',
+    labelEn: 'Decision / Merge',
+    defaultW: 54,
+    defaultH: 54,
+    defaultText: '',
+    defaultStyle: {
+      fill: '#FEF3C7',
+      fillType: 'solid',
+      stroke: '#D97706',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      opacity: 1,
+    },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h) => ({
+      outline: polygonPath([
+        [0, -h / 2],
+        [w / 2, 0],
+        [0, h / 2],
+        [-w / 2, 0],
+      ]),
+    }),
+  },
+  {
+    type: 'act-fork-h',
+    category: 'activity',
+    labelId: 'Fork / Join (Horizontal)',
+    labelEn: 'Fork / Join (H)',
+    defaultW: 160,
+    defaultH: 10,
+    defaultText: '',
+    defaultStyle: {
+      fill: '#1E293B',
+      fillType: 'solid',
+      stroke: '#0F172A',
+      strokeWidth: 1,
+      strokeDash: 'solid',
+      opacity: 1,
+      cornerRadius: 3,
+    },
+    createPorts: () => [
+      { id: 'n1', nx: 0.25, ny: 0, direction: 'N', maxConnections: null },
+      { id: 'n', nx: 0.5, ny: 0, direction: 'N', maxConnections: null },
+      { id: 'n2', nx: 0.75, ny: 0, direction: 'N', maxConnections: null },
+      { id: 's1', nx: 0.25, ny: 1, direction: 'S', maxConnections: null },
+      { id: 's', nx: 0.5, ny: 1, direction: 'S', maxConnections: null },
+      { id: 's2', nx: 0.75, ny: 1, direction: 'S', maxConnections: null },
+    ],
+    buildIR: (w, h, r) => ({ outline: roundedRectPath(w, h, r ?? 3) }),
+  },
+  {
+    type: 'act-fork-v',
+    category: 'activity',
+    labelId: 'Fork / Join (Vertikal)',
+    labelEn: 'Fork / Join (V)',
+    defaultW: 10,
+    defaultH: 140,
+    defaultText: '',
+    defaultStyle: {
+      fill: '#1E293B',
+      fillType: 'solid',
+      stroke: '#0F172A',
+      strokeWidth: 1,
+      strokeDash: 'solid',
+      opacity: 1,
+      cornerRadius: 3,
+    },
+    createPorts: () => [
+      { id: 'w1', nx: 0, ny: 0.25, direction: 'W', maxConnections: null },
+      { id: 'w', nx: 0, ny: 0.5, direction: 'W', maxConnections: null },
+      { id: 'w2', nx: 0, ny: 0.75, direction: 'W', maxConnections: null },
+      { id: 'e1', nx: 1, ny: 0.25, direction: 'E', maxConnections: null },
+      { id: 'e', nx: 1, ny: 0.5, direction: 'E', maxConnections: null },
+      { id: 'e2', nx: 1, ny: 0.75, direction: 'E', maxConnections: null },
+    ],
+    buildIR: (w, h, r) => ({ outline: roundedRectPath(w, h, r ?? 3) }),
+  },
+  {
+    type: 'act-send-signal',
+    category: 'activity',
+    labelId: 'Send Signal',
+    labelEn: 'Send Signal',
+    defaultW: 150,
+    defaultH: 50,
+    defaultText: 'Send Signal',
+    defaultStyle: {
+      fill: '#EEF2FF',
+      fillType: 'solid',
+      stroke: '#4F46E5',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      opacity: 1,
+    },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h) => {
+      const hw = w / 2;
+      const hh = h / 2;
+      const tip = Math.min(22, w * 0.22);
+      return {
+        outline: polygonPath([
+          [-hw, -hh],
+          [hw - tip, -hh],
+          [hw, 0],
+          [hw - tip, hh],
+          [-hw, hh],
+        ]),
+      };
+    },
+  },
+  {
+    type: 'act-accept-event',
+    category: 'activity',
+    labelId: 'Accept Event',
+    labelEn: 'Accept Event',
+    defaultW: 150,
+    defaultH: 50,
+    defaultText: 'Accept Event',
+    defaultStyle: {
+      fill: '#F0FDF4',
+      fillType: 'solid',
+      stroke: '#16A34A',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      opacity: 1,
+    },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h) => {
+      const hw = w / 2;
+      const hh = h / 2;
+      const notch = Math.min(22, w * 0.22);
+      return {
+        outline: polygonPath([
+          [-hw, -hh],
+          [hw, -hh],
+          [hw, hh],
+          [-hw, hh],
+          [-hw + notch, 0],
+        ]),
+      };
+    },
+  },
+  {
+    type: 'act-time-event',
+    category: 'activity',
+    labelId: 'Time Event',
+    labelEn: 'Accept Time Event',
+    defaultW: 48,
+    defaultH: 56,
+    defaultText: '',
+    defaultStyle: {
+      fill: '#FFF7ED',
+      fillType: 'solid',
+      stroke: '#EA580C',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      opacity: 1,
+    },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h) => {
+      const hw = w / 2;
+      const hh = h / 2;
+      return {
+        outline: polygonPath([
+          [-hw, -hh],
+          [hw, -hh],
+          [0, 0],
+          [hw, hh],
+          [-hw, hh],
+          [0, 0],
+        ]),
+      };
+    },
+  },
+  {
+    type: 'act-flow-final',
+    category: 'activity',
+    labelId: 'Flow Final',
+    labelEn: 'Flow Final',
+    defaultW: 36,
+    defaultH: 36,
+    defaultText: '',
+    defaultStyle: {
+      fill: '#FFFFFF',
+      fillType: 'solid',
+      stroke: '#1E293B',
+      strokeWidth: 1.8,
+      strokeDash: 'solid',
+      opacity: 1,
+    },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h) => {
+      const dx = (w / 2) * 0.707;
+      const dy = (h / 2) * 0.707;
+      return {
+        outline: ellipsePath(w, h),
+        details: [
+          `M ${(-dx).toFixed(2)} ${(-dy).toFixed(2)} L ${dx.toFixed(2)} ${dy.toFixed(2)}`,
+          `M ${dx.toFixed(2)} ${(-dy).toFixed(2)} L ${(-dx).toFixed(2)} ${dy.toFixed(2)}`,
+        ],
+      };
+    },
+  },
+  {
+    type: 'act-final',
+    category: 'activity',
+    labelId: 'Activity Final (Selesai)',
+    labelEn: 'Activity Final',
+    defaultW: 38,
+    defaultH: 38,
+    defaultText: '',
+    defaultStyle: {
+      fill: '#FFFFFF',
+      fillType: 'solid',
+      stroke: '#1E293B',
+      strokeWidth: 1.8,
+      strokeDash: 'solid',
+      opacity: 1,
+    },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h) => {
+      const outer = ellipsePath(w, h);
+      const inner = ellipsePath(w * 0.56, h * 0.56);
+      return {
+        outline: outer,
+        subLayers: [
+          {
+            d: outer,
+            closed: true,
+            fill: 'inherit',
+            stroke: 'inherit',
+            strokeWidth: 1.8,
+          },
+          {
+            d: inner,
+            closed: true,
+            fill: '#1E293B',
+            stroke: 'none',
+          },
+        ],
+      };
+    },
+  },
+  {
+    type: 'act-object',
+    category: 'activity',
+    labelId: 'Object / Data Node',
+    labelEn: 'Object Node',
+    defaultW: 132,
+    defaultH: 50,
+    defaultText: 'Object',
+    defaultStyle: {
+      fill: '#F8FAFC',
+      fillType: 'solid',
+      stroke: '#475569',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      opacity: 1,
+      cornerRadius: 2,
+    },
+    createPorts: createDefaultPorts,
+    buildIR: (w, h) => ({
+      outline: roundedRectPath(w, h, 2),
+      details: [`M ${(-w / 2).toFixed(2)} ${(-h / 2 + 12).toFixed(2)} H ${(w / 2).toFixed(2)}`],
+    }),
+  },
 ];
 
 const REGISTRY_MAP = new Map<string, ShapeDefinition>(
@@ -1440,6 +1750,8 @@ export function createShapeNodeFromDefinition(
 }
 
 export interface ContainerDefinition {
+  /** Unique library key (defaults to containerType; allows horizontal/vertical swimlane presets) */
+  presetId: string;
   containerType: ContainerNode['containerType'];
   labelId: string;
   labelEn: string;
@@ -1448,32 +1760,20 @@ export interface ContainerDefinition {
   defaultTitle: string;
   defaultStyle: NodeStyle;
   defaultData?: Record<string, unknown>;
+  /** Optional category placement so UML Boundary & Activity Swimlanes appear directly inside their libraries */
+  categories?: ShapeCategory[];
+  searchKeywords?: string;
 }
 
 export const CONTAINER_DEFINITIONS: ContainerDefinition[] = [
   {
-    containerType: 'uml-package',
-    labelId: 'UML Package',
-    labelEn: 'UML Package',
-    defaultW: 360,
-    defaultH: 240,
-    defaultTitle: 'com.flowforge.core',
-    defaultStyle: {
-      fill: 'rgba(79, 70, 229, 0.05)',
-      fillType: 'solid',
-      stroke: '#4F46E5',
-      strokeWidth: 1.5,
-      strokeDash: 'solid',
-      cornerRadius: 4,
-    },
-  },
-  {
+    presetId: 'uml-boundary',
     containerType: 'uml-boundary',
-    labelId: 'System Boundary',
-    labelEn: 'System Boundary',
+    labelId: 'Use Case Boundary',
+    labelEn: 'Use Case Boundary',
     defaultW: 340,
     defaultH: 300,
-    defaultTitle: 'Nodo System',
+    defaultTitle: 'System Boundary',
     defaultStyle: {
       fill: 'rgba(14, 165, 233, 0.04)',
       fillType: 'solid',
@@ -1482,8 +1782,69 @@ export const CONTAINER_DEFINITIONS: ContainerDefinition[] = [
       strokeDash: 'solid',
       cornerRadius: 6,
     },
+    categories: ['uml'],
+    searchKeywords: 'usecase use case system boundary kotak batas',
   },
   {
+    presetId: 'swimlane-horizontal',
+    containerType: 'swimlane',
+    labelId: 'Swimlane Horizontal',
+    labelEn: 'Horizontal Swimlane',
+    defaultW: 720,
+    defaultH: 388,
+    defaultTitle: 'Aktivitas Proses',
+    defaultStyle: {
+      fill: '#FFFFFF',
+      fillType: 'solid',
+      stroke: '#4F46E5',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      cornerRadius: 4,
+    },
+    defaultData: createDefaultSwimlaneData('horizontal') as unknown as Record<string, unknown>,
+    categories: ['activity'],
+    searchKeywords: 'swimlane horizontal baris lane partition activity',
+  },
+  {
+    presetId: 'swimlane-vertical',
+    containerType: 'swimlane',
+    labelId: 'Swimlane Vertikal',
+    labelEn: 'Vertical Swimlane',
+    defaultW: 480,
+    defaultH: 480,
+    defaultTitle: 'Aktivitas Proses',
+    defaultStyle: {
+      fill: '#FFFFFF',
+      fillType: 'solid',
+      stroke: '#4F46E5',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      cornerRadius: 4,
+    },
+    defaultData: createDefaultSwimlaneData('vertical') as unknown as Record<string, unknown>,
+    categories: ['activity'],
+    searchKeywords: 'swimlane vertical vertikal kolom lane partition activity',
+  },
+  {
+    presetId: 'uml-package',
+    containerType: 'uml-package',
+    labelId: 'UML Package',
+    labelEn: 'UML Package',
+    defaultW: 360,
+    defaultH: 240,
+    defaultTitle: 'com.nodo.core',
+    defaultStyle: {
+      fill: 'rgba(79, 70, 229, 0.05)',
+      fillType: 'solid',
+      stroke: '#4F46E5',
+      strokeWidth: 1.5,
+      strokeDash: 'solid',
+      cornerRadius: 4,
+    },
+    searchKeywords: 'uml package folder container',
+  },
+  {
+    presetId: 'uml-fragment',
     containerType: 'uml-fragment',
     labelId: 'Sequence Fragment',
     labelEn: 'Sequence Fragment',
@@ -1499,8 +1860,10 @@ export const CONTAINER_DEFINITIONS: ContainerDefinition[] = [
       cornerRadius: 2,
     },
     defaultData: { operator: 'alt', guard: '[isValid]' },
+    searchKeywords: 'uml sequence fragment alt loop opt',
   },
   {
+    presetId: 'network-subnet',
     containerType: 'network-subnet',
     labelId: 'Subnet / VLAN',
     labelEn: 'Subnet / VLAN',
@@ -1516,8 +1879,10 @@ export const CONTAINER_DEFINITIONS: ContainerDefinition[] = [
       cornerRadius: 8,
     },
     defaultData: { cidr: '10.0.1.0/24', vlan: 'VLAN 10' },
+    searchKeywords: 'network subnet vlan jaringan cidr',
   },
   {
+    presetId: 'frame',
     containerType: 'frame',
     labelId: 'Frame Container',
     labelEn: 'Frame Container',
@@ -1532,34 +1897,19 @@ export const CONTAINER_DEFINITIONS: ContainerDefinition[] = [
       strokeDash: 'solid',
       cornerRadius: 8,
     },
-  },
-  {
-    containerType: 'swimlane',
-    labelId: 'Full Swimlane',
-    labelEn: 'Full Swimlane',
-    defaultW: 760,
-    defaultH: 388,
-    defaultTitle: 'Proses Bisnis',
-    defaultStyle: {
-      fill: '#FFFFFF',
-      fillType: 'solid',
-      stroke: '#4F46E5',
-      strokeWidth: 1.5,
-      strokeDash: 'solid',
-      cornerRadius: 4,
-    },
-    defaultData: createDefaultSwimlaneData('horizontal') as unknown as Record<string, unknown>,
+    searchKeywords: 'frame section container box',
   },
 ];
 
 export function createContainerNodeFromDefinition(
-  containerType: ContainerNode['containerType'],
+  presetOrType: string,
   id: string,
   centerX: number,
   centerY: number
 ): ContainerNode {
   const def =
-    CONTAINER_DEFINITIONS.find((c) => c.containerType === containerType) ??
+    CONTAINER_DEFINITIONS.find((c) => c.presetId === presetOrType) ??
+    CONTAINER_DEFINITIONS.find((c) => c.containerType === presetOrType) ??
     CONTAINER_DEFINITIONS[0];
   return {
     id,
@@ -1573,7 +1923,7 @@ export function createContainerNodeFromDefinition(
     title: def.defaultTitle,
     collapsed: false,
     style: { ...def.defaultStyle },
-    data: def.defaultData ? { ...def.defaultData } : undefined,
+    data: def.defaultData ? structuredClone(def.defaultData) : undefined,
   };
 }
 
@@ -1600,6 +1950,7 @@ export const DIAGRAM_MODE_CONFIGS: DiagramModeConfig[] = [
     priorityCategories: [
       'general',
       'flowchart',
+      'activity',
       'uml',
       'erd',
       'network',
@@ -1620,6 +1971,7 @@ export const DIAGRAM_MODE_CONFIGS: DiagramModeConfig[] = [
     labelEn: 'Flowchart',
     priorityCategories: [
       'flowchart',
+      'activity',
       'bpmn',
       'general',
       'uml',
@@ -1636,11 +1988,34 @@ export const DIAGRAM_MODE_CONFIGS: DiagramModeConfig[] = [
     },
   },
   {
+    mode: 'uml-activity',
+    labelId: 'Activity Diagram',
+    labelEn: 'Activity Diagram',
+    priorityCategories: [
+      'activity',
+      'flowchart',
+      'uml',
+      'bpmn',
+      'general',
+      'erd',
+      'c4-cloud',
+      'network',
+      'wireframe',
+    ],
+    defaultConnector: {
+      routing: 'orthogonal',
+      arrowStart: 'none',
+      arrowEnd: 'arrow',
+      strokeDash: 'solid',
+    },
+  },
+  {
     mode: 'uml-class',
     labelId: 'UML Class',
     labelEn: 'UML Class',
     priorityCategories: [
       'uml',
+      'activity',
       'general',
       'erd',
       'c4-cloud',
@@ -1662,6 +2037,7 @@ export const DIAGRAM_MODE_CONFIGS: DiagramModeConfig[] = [
     labelEn: 'UML Sequence',
     priorityCategories: [
       'uml',
+      'activity',
       'general',
       'flowchart',
       'bpmn',
@@ -1685,6 +2061,7 @@ export const DIAGRAM_MODE_CONFIGS: DiagramModeConfig[] = [
     labelEn: 'UML Use Case',
     priorityCategories: [
       'uml',
+      'activity',
       'wireframe',
       'general',
       'flowchart',
@@ -1708,6 +2085,7 @@ export const DIAGRAM_MODE_CONFIGS: DiagramModeConfig[] = [
       'erd',
       'general',
       'uml',
+      'activity',
       'c4-cloud',
       'flowchart',
       'bpmn',
@@ -1730,6 +2108,7 @@ export const DIAGRAM_MODE_CONFIGS: DiagramModeConfig[] = [
       'c4-cloud',
       'general',
       'flowchart',
+      'activity',
       'bpmn',
       'uml',
       'erd',

@@ -240,3 +240,89 @@ export function resolveShapeIds(doc: FlowForgeDocument, ids: string[]): string[]
   for (const id of ids) visit(id);
   return Array.from(result);
 }
+
+/**
+ * Collects the complete selection subgraph for Copy / Duplicate / Cross-Page Paste:
+ * - All explicitly selected shapes, containers, and connectors
+ * - Any internal connector whose both endpoints attach to selected shapes
+ * - Any GroupNode whose children are all included in the collected set
+ */
+export function collectSelectionSubgraph(
+  scene: FlattenedScene,
+  selectedIds: string[]
+): DiagramNode[] {
+  const includedIds = new Set<string>();
+  const selectedShapeIds = new Set<string>();
+  const result: DiagramNode[] = [];
+
+  const addNode = (node: DiagramNode | undefined) => {
+    if (!node || includedIds.has(node.id)) return;
+    includedIds.add(node.id);
+    result.push(node);
+    if (node.kind === 'shape') selectedShapeIds.add(node.id);
+  };
+
+  for (const id of selectedIds) {
+    addNode(scene.nodeMap.get(id));
+  }
+
+  // Include all internal connectors bridging any two selected shapes
+  if (selectedShapeIds.size >= 2) {
+    for (const conn of scene.connectors) {
+      if (includedIds.has(conn.id)) continue;
+      const fromIn =
+        conn.from.kind !== 'free' && selectedShapeIds.has(conn.from.shapeId);
+      const toIn =
+        conn.to.kind !== 'free' && selectedShapeIds.has(conn.to.shapeId);
+      if (fromIn && toIn) {
+        addNode(conn);
+      }
+    }
+  }
+
+  // Include complete GroupNodes whose children are all in the collected subgraph
+  for (const group of scene.groups) {
+    if (includedIds.has(group.id) || group.childIds.length === 0) continue;
+    if (group.childIds.every((cid) => includedIds.has(cid))) {
+      addNode(group);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Collects all connectors directly selected OR bridging selected shapes / Group members.
+ */
+export function collectRelevantConnectors(
+  scene: FlattenedScene,
+  selectedIds: string[]
+): ConnectorNode[] {
+  const selSet = new Set(selectedIds);
+  const selectedShapeIds = new Set<string>();
+  for (const id of selectedIds) {
+    if (scene.shapeMap.has(id)) selectedShapeIds.add(id);
+  }
+
+  const out: ConnectorNode[] = [];
+  const seen = new Set<string>();
+  for (const conn of scene.connectors) {
+    if (seen.has(conn.id)) continue;
+    if (selSet.has(conn.id)) {
+      seen.add(conn.id);
+      out.push(conn);
+      continue;
+    }
+    if (selectedShapeIds.size >= 2) {
+      const fromIn =
+        conn.from.kind !== 'free' && selectedShapeIds.has(conn.from.shapeId);
+      const toIn =
+        conn.to.kind !== 'free' && selectedShapeIds.has(conn.to.shapeId);
+      if (fromIn && toIn) {
+        seen.add(conn.id);
+        out.push(conn);
+      }
+    }
+  }
+  return out;
+}

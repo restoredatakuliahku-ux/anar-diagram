@@ -11,10 +11,12 @@ import type {
 import {
   clamp,
   getShapeAABB,
+  mergeRects,
   MIN_SHAPE_SIZE,
   normalizeAngle,
   rotatePointAround,
 } from '@/engine/geometry/geometry';
+import type { Rect } from '@/core/model/types';
 
 export type AlignMode = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
 export type DistributeAxis = 'horizontal' | 'vertical';
@@ -542,6 +544,122 @@ export function createDeleteNodesCommand(nodeIds: string[]): DocumentCommand {
   };
 }
 
+interface AlignUnit {
+  shapes: Draft<ShapeNode>[];
+  shapeIds: Set<string>;
+  memberIds: Set<string>;
+  aabb: Rect;
+}
+
+/**
+ * Groups selected unlocked shapes into atomic Align Units:
+ * - Each complete selected GroupNode becomes 1 atomic unit (card) so aligning never collapses its members.
+ * - Each ungrouped shape becomes its own unit.
+ */
+function buildAlignUnits(
+  draft: Draft<FlowForgeDocument>,
+  baseDoc: FlowForgeDocument,
+  idSet: Set<string>
+): AlignUnit[] {
+  const shapes = collectEditableShapes(draft, baseDoc, idSet);
+  if (shapes.length === 0) return [];
+  const page = getDraftActivePage(draft);
+  if (!page) return [];
+
+  const shapeById = new Map<string, Draft<ShapeNode>>();
+  for (const s of shapes) shapeById.set(s.id, s);
+
+  const assignedShapeIds = new Set<string>();
+  const units: AlignUnit[] = [];
+
+  for (const layer of page.layers) {
+    for (const node of layer.nodes) {
+      if (node.kind !== 'group' || node.childIds.length === 0) continue;
+      const groupShapes: Draft<ShapeNode>[] = [];
+      let allShapesSelected = true;
+      for (const cid of node.childIds) {
+        const s = shapeById.get(cid);
+        if (s) {
+          groupShapes.push(s);
+        } else {
+          // Check if cid is an unselected/locked shape on the page; ignore connectors in childIds
+          const origNode = baseDoc.pages
+            .find((p) => p.id === (baseDoc.activePageId ?? baseDoc.pages[0]?.id))
+            ?.layers.flatMap((l) => l.nodes)
+            .find((n) => n.id === cid);
+          if (origNode?.kind === 'shape') {
+            allShapesSelected = false;
+            break;
+          }
+        }
+      }
+      if (!allShapesSelected || groupShapes.length === 0) continue;
+      if (groupShapes.some((s) => assignedShapeIds.has(s.id))) continue;
+
+      const aabb = mergeRects(groupShapes.map((s) => getShapeAABB(s)));
+      if (!aabb) continue;
+      const shapeIds = new Set(groupShapes.map((s) => s.id));
+      for (const id of shapeIds) assignedShapeIds.add(id);
+      units.push({
+        shapes: groupShapes,
+        shapeIds,
+        memberIds: new Set(node.childIds),
+        aabb,
+      });
+    }
+  }
+
+  for (const s of shapes) {
+    if (assignedShapeIds.has(s.id)) continue;
+    units.push({
+      shapes: [s],
+      shapeIds: new Set([s.id]),
+      memberIds: new Set([s.id]),
+      aabb: getShapeAABB(s),
+    });
+  }
+
+  return units;
+}
+
+function translateAlignUnit(
+  page: Draft<Page>,
+  unit: AlignUnit,
+  dx: number,
+  dy: number
+): void {
+  if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return;
+  for (const s of unit.shapes) {
+    s.x += dx;
+    s.y += dy;
+  }
+  // Translate waypoints & free endpoints of internal connectors belonging to this unit
+  for (const layer of page.layers) {
+    if (layer.locked) continue;
+    for (const node of layer.nodes) {
+      if (node.kind !== 'connector' || node.locked) continue;
+      const explicit = unit.memberIds.has(node.id);
+      const fromIn =
+        node.from.kind === 'free' ? explicit : unit.shapeIds.has(node.from.shapeId);
+      const toIn =
+        node.to.kind === 'free' ? explicit : unit.shapeIds.has(node.to.shapeId);
+      if (!fromIn || !toIn) continue;
+      if (node.from.kind === 'free') {
+        node.from.point.x += dx;
+        node.from.point.y += dy;
+      }
+      if (node.to.kind === 'free') {
+        node.to.point.x += dx;
+        node.to.point.y += dy;
+      }
+      for (const wp of node.waypoints) {
+        wp.x += dx;
+        wp.y += dy;
+      }
+    }
+  }
+}
+
 export function createAlignNodesCommand(
   nodeIds: string[],
   mode: AlignMode
@@ -551,38 +669,74 @@ export function createAlignNodesCommand(
     type: `nodes.align.${mode}`,
     label: `Align ${mode}`,
     apply(draft, baseDoc) {
-      const shapes = collectEditableShapes(draft, baseDoc, idSet);
-      if (shapes.length < 2) return;
+      const page = getDraftActivePage(draft);
+      if (!page) return;
+      const units = buildAlignUnits(draft, baseDoc, idSet);
+      if (units.length === 0) return;
 
-      const entries = shapes.map((s) => ({ shape: s, aabb: getShapeAABB(s) }));
-      const minX = Math.min(...entries.map((e) => e.aabb.x));
-      const maxX = Math.max(...entries.map((e) => e.aabb.x + e.aabb.w));
-      const minY = Math.min(...entries.map((e) => e.aabb.y));
-      const maxY = Math.max(...entries.map((e) => e.aabb.y + e.aabb.h));
+      // Single unit (1 Shape OR 1 atomic Group): align relative to active Page bounds
+      if (units.length === 1) {
+        const u = units[0];
+        const pageW = page.size.width;
+        const pageH = page.size.height;
+        let dx = 0;
+        let dy = 0;
+        switch (mode) {
+          case 'left':
+            dx = 0 - u.aabb.x;
+            break;
+          case 'center':
+            dx = pageW / 2 - (u.aabb.x + u.aabb.w / 2);
+            break;
+          case 'right':
+            dx = pageW - (u.aabb.x + u.aabb.w);
+            break;
+          case 'top':
+            dy = 0 - u.aabb.y;
+            break;
+          case 'middle':
+            dy = pageH / 2 - (u.aabb.y + u.aabb.h / 2);
+            break;
+          case 'bottom':
+            dy = pageH - (u.aabb.y + u.aabb.h);
+            break;
+        }
+        translateAlignUnit(page, u, dx, dy);
+        return;
+      }
+
+      // Multiple units: align units against each other while keeping every Group intact
+      const minX = Math.min(...units.map((u) => u.aabb.x));
+      const maxX = Math.max(...units.map((u) => u.aabb.x + u.aabb.w));
+      const minY = Math.min(...units.map((u) => u.aabb.y));
+      const maxY = Math.max(...units.map((u) => u.aabb.y + u.aabb.h));
       const midX = (minX + maxX) / 2;
       const midY = (minY + maxY) / 2;
 
-      for (const { shape, aabb } of entries) {
+      for (const u of units) {
+        let dx = 0;
+        let dy = 0;
         switch (mode) {
           case 'left':
-            shape.x += minX - aabb.x;
+            dx = minX - u.aabb.x;
             break;
           case 'center':
-            shape.x += midX - (aabb.x + aabb.w / 2);
+            dx = midX - (u.aabb.x + u.aabb.w / 2);
             break;
           case 'right':
-            shape.x += maxX - (aabb.x + aabb.w);
+            dx = maxX - (u.aabb.x + u.aabb.w);
             break;
           case 'top':
-            shape.y += minY - aabb.y;
+            dy = minY - u.aabb.y;
             break;
           case 'middle':
-            shape.y += midY - (aabb.y + aabb.h / 2);
+            dy = midY - (u.aabb.y + u.aabb.h / 2);
             break;
           case 'bottom':
-            shape.y += maxY - (aabb.y + aabb.h);
+            dy = maxY - (u.aabb.y + u.aabb.h);
             break;
         }
+        translateAlignUnit(page, u, dx, dy);
       }
     },
   };
@@ -597,33 +751,34 @@ export function createDistributeNodesCommand(
     type: `nodes.distribute.${axis}`,
     label: `Distribute ${axis}`,
     apply(draft, baseDoc) {
-      const shapes = collectEditableShapes(draft, baseDoc, idSet);
-      if (shapes.length < 3) return;
+      const page = getDraftActivePage(draft);
+      if (!page) return;
+      const units = buildAlignUnits(draft, baseDoc, idSet);
+      if (units.length < 3) return;
 
-      const entries = shapes.map((s) => ({ shape: s, aabb: getShapeAABB(s) }));
       if (axis === 'horizontal') {
-        entries.sort((a, b) => a.aabb.x - b.aabb.x);
-        const first = entries[0].aabb;
-        const last = entries[entries.length - 1].aabb;
+        units.sort((a, b) => a.aabb.x - b.aabb.x);
+        const first = units[0].aabb;
+        const last = units[units.length - 1].aabb;
         const totalSpan = last.x + last.w - first.x;
-        const totalWidths = entries.reduce((acc, e) => acc + e.aabb.w, 0);
-        const gap = (totalSpan - totalWidths) / (entries.length - 1);
+        const totalWidths = units.reduce((acc, u) => acc + u.aabb.w, 0);
+        const gap = (totalSpan - totalWidths) / (units.length - 1);
         let cursor = first.x + first.w + gap;
-        for (let i = 1; i < entries.length - 1; i++) {
-          entries[i].shape.x += cursor - entries[i].aabb.x;
-          cursor += entries[i].aabb.w + gap;
+        for (let i = 1; i < units.length - 1; i++) {
+          translateAlignUnit(page, units[i], cursor - units[i].aabb.x, 0);
+          cursor += units[i].aabb.w + gap;
         }
       } else {
-        entries.sort((a, b) => a.aabb.y - b.aabb.y);
-        const first = entries[0].aabb;
-        const last = entries[entries.length - 1].aabb;
+        units.sort((a, b) => a.aabb.y - b.aabb.y);
+        const first = units[0].aabb;
+        const last = units[units.length - 1].aabb;
         const totalSpan = last.y + last.h - first.y;
-        const totalHeights = entries.reduce((acc, e) => acc + e.aabb.h, 0);
-        const gap = (totalSpan - totalHeights) / (entries.length - 1);
+        const totalHeights = units.reduce((acc, u) => acc + u.aabb.h, 0);
+        const gap = (totalSpan - totalHeights) / (units.length - 1);
         let cursor = first.y + first.h + gap;
-        for (let i = 1; i < entries.length - 1; i++) {
-          entries[i].shape.y += cursor - entries[i].aabb.y;
-          cursor += entries[i].aabb.h + gap;
+        for (let i = 1; i < units.length - 1; i++) {
+          translateAlignUnit(page, units[i], 0, cursor - units[i].aabb.y);
+          cursor += units[i].aabb.h + gap;
         }
       }
     },
@@ -849,6 +1004,7 @@ export function cloneNodesWithNewIds(
     const copy = structuredClone(orig);
     copy.id = idMap.get(orig.id)!;
     copy.locked = false;
+    copy.parentId = copy.parentId ? (idMap.get(copy.parentId) ?? null) : null;
 
     if (copy.kind === 'shape' || copy.kind === 'container') {
       copy.x += offsetX;

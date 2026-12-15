@@ -18,6 +18,7 @@
       "enum": [
         "general",
         "flowchart",
+        "uml-activity",
         "uml-class",
         "uml-sequence",
         "uml-usecase",

@@ -2,8 +2,10 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default offline-first capabilities for FlowForge main window",
-  "windows": ["main"],
+  "windows": ["main", "nodo-*"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy"
   ]
 }

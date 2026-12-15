@@ -25,14 +25,15 @@ export const SWIMLANE_TINTS = [
 export function createDefaultSwimlaneData(
   orientation: 'horizontal' | 'vertical' = 'horizontal'
 ): SwimlaneData {
+  const laneSize = orientation === 'vertical' ? 160 : 120;
   return {
     domain: 'swimlane',
     orientation,
     headerSize: 32,
     lanes: [
-      { id: 'lane-1', title: 'Pelanggan', size: 120, tint: SWIMLANE_TINTS[0] },
-      { id: 'lane-2', title: 'Operasional', size: 120, tint: SWIMLANE_TINTS[1] },
-      { id: 'lane-3', title: 'Sistem', size: 120, tint: SWIMLANE_TINTS[2] },
+      { id: 'lane-1', title: 'Pelanggan', size: laneSize, tint: SWIMLANE_TINTS[0] },
+      { id: 'lane-2', title: 'Operasional', size: laneSize, tint: SWIMLANE_TINTS[1] },
+      { id: 'lane-3', title: 'Sistem', size: laneSize, tint: SWIMLANE_TINTS[2] },
     ],
   };
 }

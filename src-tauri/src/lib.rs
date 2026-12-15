@@ -3,7 +3,8 @@ pub mod storage;
 
 use serde::Serialize;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +121,35 @@ fn toggle_pin_recent_file(app: AppHandle, path: String) -> Result<(), String> {
     storage::toggle_pin_recent(&conn, &path)
 }
 
+#[tauri::command]
+fn get_default_save_dir(app: AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .document_dir()
+        .or_else(|_| app.path().home_dir())
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| format!("Unable to resolve save directory: {e}"))?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_new_window(app: AppHandle) -> Result<String, String> {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let label = format!("nodo-{ms}");
+    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+        .title("Nodo")
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(760.0, 540.0)
+        .resizable(true)
+        .disable_drag_drop_handler()
+        .build()
+        .map_err(|e| format!("Failed to open new window: {e}"))?;
+    Ok(label)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -135,7 +165,9 @@ pub fn run() {
             list_version_snapshots,
             upsert_recent_file,
             list_recent_files,
-            toggle_pin_recent_file
+            toggle_pin_recent_file,
+            get_default_save_dir,
+            open_new_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nodo Tauri application");
