@@ -88,7 +88,7 @@ describe('Phase 12 Gate — Desktop .exe / Multi-OS Packaging Readiness', () => 
   it('configures unsigned-installer fallback in GitHub Actions release workflow and complete Phase 8-12 review docs', () => {
     const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
     expect(workflow).toContain('windows-latest');
-    expect(workflow).toContain('macos-latest');
+    expect(workflow).toMatch(/macos-(latest|15-intel)/);
     expect(workflow).toContain('ubuntu-22.04');
     expect(workflow).toContain('createUpdaterArtifacts');
     expect(workflow).toContain('tauri.unsigned.json');
